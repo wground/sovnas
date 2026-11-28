@@ -52,7 +52,7 @@
       *
   ==
 ::
-++  version  '1.1.0'
+++  version  '1.1.1'
 ++  chunk    ^~((bex 22))                         ::  4MiB per message
 ++  window   3                                    ::  chunks in flight
 ++  base     `path`/apps/sovnas
@@ -128,10 +128,39 @@
   =.  host  [| '' 0 0 '' 0 (new-token %daemon)]
   ::  a daemon may already be attached to the port (a reinstall, or an
   ::  upgrade from 0.x); re-spinning won't tell us, so say hello now
-  (emil connect spin hello ~)
+  (emil connect spin hello flush-cache)
 ::
 ++  connect  ^-  card  [%pass /eyre/connect %arvo %e %connect [~ base] dap.bowl]
-++  spin     ^-  card  [%pass /lick %arvo %l %spin /sovnas]
+::  +flush-cache: drop eyre's cached responses under our url
+::
+::    0.x's %sovnas-fileserver put every page it served (index.html,
+::    404s, anything) into eyre's cache with %set-response.  eyre
+::    answers a cached GET before routing to the bound agent, and
+::    nothing cleared those entries when the fileserver was retired,
+::    so they shadowed this ui (/apps/sovnas kept serving 0.x).  this
+::    agent never caches, so anything under +base is stale.
+::
+++  flush-cache
+  ^-  (list card)
+  =/  ca=(map @t [@ud (unit cache-entry:eyre)])
+    %-  fall  :_  ~
+    %-  mole  |.
+    .^  (map @t [@ud (unit cache-entry:eyre)])
+        %e  /(scot %p our.bowl)/cache/(scot %da now.bowl)/$
+    ==
+  =/  pre  (spat base)
+  =/  len  (met 3 pre)
+  %+  murn  ~(tap by ca)
+  |=  [url=@t * val=(unit cache-entry:eyre)]
+  ^-  (unit card)
+  ?~  val  ~
+  ?.  =(pre (end [3 len] url))  ~
+  ::  /apps/sovnas, /apps/sovnas/..., /apps/sovnas?..., not /apps/sovnasx
+  =/  nex  (cut 3 [len 1] url)
+  ?.  |(=(0 nex) =('/' nex) =('?' nex))  ~
+  `[%pass /eyre/cache %arvo %e %set-response url ~]
+::
+++  spin    ^-  card  [%pass /lick %arvo %l %spin /sovnas]
 ++  hello
   ^-  card
   [%pass /lick %arvo %l %spit /sovnas %sovnas [%hello (scot %p our.bowl) token.host version]]
@@ -172,7 +201,7 @@
       ==
     ::  re-probe the daemon; it answers %info if it's still attached
     =.  live.host  |
-    (emil connect hello ~)
+    (emil connect hello flush-cache)
   ::  migrating from 0.x: start fresh, keep host-disk shares
   ::
   =.  cor  init

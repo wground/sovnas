@@ -4,6 +4,7 @@ import { IconCopy } from '../icons';
 import { DriveState, Vol } from '../types';
 import { formatBytes } from '../util';
 import { Btn, Modal, useToast } from './primitives';
+import { VaultSettings } from './Vault';
 
 const MB = 1024 * 1024;
 
@@ -124,9 +125,10 @@ export default function SettingsDialog({ state, onClose }: { state: DriveState; 
             <dt className="text-neutral-500">Folder</dt><dd className="break-all font-mono text-xs">{h.root}</dd>
             <dt className="text-neutral-500">Free space</dt><dd>{formatBytes(h.free)} of {formatBytes(h.total)}</dd>
             <dt className="text-neutral-500">Daemon</dt><dd>sovnasd {h.ver}</dd>
-            <dt className="text-neutral-500">LAN transfers</dt><dd>{h.port ? `port ${h.port} (used automatically on http)` : 'off'}</dd>
+            <dt className="text-neutral-500">LAN transfers</dt><dd>{h.port ? `port ${h.port} (used automatically on http)` : state.vault.on ? 'off (encrypted)' : 'off'}</dd>
           </dl>
         ) : <HostSetup state={state} />}
+        {(h.live || state.vault.on) && <VaultSettings state={state} />}
       </section>
 
       <section className="mt-6 border-t border-neutral-100 pt-5 text-xs text-neutral-500 dark:border-neutral-800">

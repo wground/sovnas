@@ -4,13 +4,14 @@ import {
   IconChevron, IconDisk, IconDownload, IconFolderPlus, IconGrid, IconList, IconMore, IconMove, IconOpen,
   IconPencil, IconRefresh, IconShare, IconShip, IconTrash, IconUpload, KindIcon,
 } from '../icons';
-import { DriveState, Entry, Loc, Perm } from '../types';
+import { DriveState, Entry, Loc, Perm, UNENCRYPTED } from '../types';
 import { filesFromDrop, uploader } from '../uploads';
 import { baseName, canPreview, formatBytes, formatDate, joinPath, kindOf, parentPath } from '../util';
 import MoveDialog from './MoveDialog';
 import Preview from './Preview';
 import { ConfirmDialog, ContextMenu, MenuItem, PromptDialog, Spinner, useToast } from './primitives';
 import ShareDialog from './ShareDialog';
+import { VaultBanner } from './Vault';
 
 type Sort = 'name' | 'mod' | 'size';
 
@@ -98,7 +99,10 @@ export default function Browser({ loc, root, rootLabel, state, refreshKey, onNav
   const urlFor = (e: Entry, dl = false) =>
     local && loc.vol === 'host' && direct ? directFileUrl(state, at(e).path, dl) : fileUrl(at(e), dl);
 
+  const plain = (e: Entry) => e.mime === UNENCRYPTED;
+
   const open = (e: Entry) => {
+    if (plain(e)) return toast('Not encrypted yet, so it can’t be opened here. Encrypt it from the banner above.', false);
     if (e.dir) return onNavigate(at(e));
     if (canPreview(e)) {
       setDialog(<Preview entry={e} url={urlFor(e)} downloadUrl={urlFor(e, true)} remote={!local}
@@ -384,6 +388,8 @@ export default function Browser({ loc, root, rootLabel, state, refreshKey, onNav
         </div>
       )}
 
+      {local && loc.vol === 'host' && <VaultBanner state={state} plain={(entries || []).filter(plain).length} />}
+
       {/* body */}
       <div className="min-h-0 flex-1 overflow-auto px-4 pb-24" onMouseDown={(ev) => { if (ev.target === ev.currentTarget) setSelected(new Set()); }}>
         {error ? (
@@ -429,8 +435,9 @@ export default function Browser({ loc, root, rootLabel, state, refreshKey, onNav
                   >
                     <td className="py-2 pl-3">
                       <div className="flex min-w-0 items-center gap-3">
-                        <KindIcon kind={kindOf(e)} className="w-6 h-6 shrink-0" />
-                        <span className="truncate" title={e.name}>{e.name}</span>
+                        <KindIcon kind={kindOf(e)} className={`w-6 h-6 shrink-0 ${plain(e) ? 'opacity-40' : ''}`} />
+                        <span className={`truncate ${plain(e) ? 'text-neutral-400' : ''}`} title={e.name}>{e.name}</span>
+                        {plain(e) && <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-xs text-amber-800 dark:bg-amber-900/40 dark:text-amber-200">not encrypted</span>}
                       </div>
                     </td>
                     <td className="hidden py-2 text-neutral-500 md:table-cell">{formatDate(e.mod)}</td>
@@ -469,7 +476,7 @@ export default function Browser({ loc, root, rootLabel, state, refreshKey, onNav
                   </div>
                   <div className="flex items-center gap-2 px-3 py-2">
                     <KindIcon kind={kindOf(e)} className="w-4 h-4 shrink-0" />
-                    <span className="truncate text-sm" title={e.name}>{e.name}</span>
+                    <span className={`truncate text-sm ${plain(e) ? 'text-neutral-400' : ''}`} title={plain(e) ? `${e.name} (not encrypted)` : e.name}>{e.name}</span>
                   </div>
                 </div>
               );

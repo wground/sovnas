@@ -27,6 +27,7 @@ export const IconPeople = S(<><circle cx="9" cy="8" r="3" /><circle cx="17" cy="
 export const IconOutbox = S(<><path d="M4 13l2-8h12l2 8" /><path d="M4 13v6h16v-6h-5a3 3 0 0 1-6 0z" /><path d="M12 3v7M9.5 5.5L12 3l2.5 2.5" /></>);
 export const IconLink = S(<><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1" /><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1" /></>);
 export const IconX = S(<path d="M6 6l12 12M18 6L6 18" />);
+export const IconLock = S(<><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></>);
 export const IconChevron = S(<path d="M9 6l6 6-6 6" />);
 export const IconChevronDown = S(<path d="M6 9l6 6 6-6" />);
 export const IconRefresh = S(<><path d="M20 11a8 8 0 0 0-14.5-4.6L4 8" /><path d="M4 4v4h4M4 13a8 8 0 0 0 14.5 4.6L20 16" /><path d="M20 20v-4h-4" /></>);
@@ -35,7 +36,6 @@ export const IconCheck = S(<path d="M5 12.5l4.5 4.5L19 7.5" />);
 export const IconInfo = S(<><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></>);
 export const IconOpen = S(<><path d="M14 4h6v6M20 4l-9 9" /><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" /></>);
 export const IconGlobe = S(<><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z" /></>);
-export const IconLock = S(<><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></>);
 export const IconCopy = S(<><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3" /></>);
 
 const KIND_COLOR: Record<Kind, string> = {

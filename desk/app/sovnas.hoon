@@ -8,7 +8,7 @@
 ::    agent over plain HTTP under /apps/sovnas.
 ::
 /-  *sovnas
-/+  default-agent, dbug, server, *sovnas
+/+  default-agent, dbug, server, *sovnas, sc=sovcrypt
 |%
 +$  card  card:agent:gall
 +$  perm  ?(%owner role)
@@ -51,15 +51,33 @@
       =prefs
       *
   ==
++$  durable-4
+  $:  %4
+      files=tree
+      blobs=(map @uvH blob)
+      used=@ud
+      trash=(map @uv trashed)
+      =settings
+      host=hostd
+      shares=(map loc share)
+      links=(map @t loc)
+      offers=(map ship (list offer))
+      peers=(map ship ?)
+      *  *  *  *  *
+      nonce=@ud
+      =prefs
+      *
+      v=[on=? vk=@ vid=@ box=octs ivs=(map pax @) root=@t *]
+  ==
 ::
-++  version  '1.1.1'
+++  version  '1.2.0'
 ++  chunk    ^~((bex 22))                         ::  4MiB per message
 ++  window   3                                    ::  chunks in flight
 ++  base     `path`/apps/sovnas
 --
 ::
 %-  agent:dbug
-=|  state-3
+=|  state-4
 =*  state  -
 ^-  agent:gall
 =<
@@ -126,6 +144,8 @@
   =.  settings  [(bex 28) (bex 26) &]
   =.  prefs  [%ship (bex 26)]
   =.  host  [| '' 0 0 '' 0 (new-token %daemon)]
+  ::  (a bunt would say encrypted: loobeans bunt to &)
+  =.  vault  [| 0 0 [0 0] ~ '' '' ~ ~ ~]
   ::  a daemon may already be attached to the port (a reinstall, or an
   ::  upgrade from 0.x); re-spinning won't tell us, so say hello now
   (emil connect spin hello flush-cache)
@@ -169,11 +189,23 @@
   |=  old=vase
   ^+  cor
   =/  ver  -.q.old
-  ?:  |(=(%2 ver) =(%3 ver))
+  ?:  |(=(%2 ver) =(%3 ver) =(%4 ver))
     ::  clam the noun rather than trusting the old type; if the shape
     ::  of in-flight bookkeeping changed, keep only durable state
     =.  state
-      ^-  state-3
+      ?:  =(%4 ver)
+        =/  full  (mole |.(;;(state-4 q.old)))
+        ?^  full  u.full
+        =/  o  ;;(durable-4 q.old)
+        %*  .  *state-4
+          files  files.o  blobs  blobs.o  used  used.o  trash  trash.o
+          settings  settings.o  host  host.o  shares  shares.o
+          links  links.o  offers  offers.o  peers  peers.o
+          nonce  nonce.o  prefs  prefs.o
+          vault  [on.v.o vk.v.o vid.v.o box.v.o ivs.v.o root.v.o '' ~ ~ ~]
+        ==
+      ::  3 -> 4 adds the encrypted host disk
+      =/  o=state-3
       ?:  =(%3 ver)
         =/  full  (mole |.(;;(state-3 q.old)))
         ?^  full  u.full
@@ -198,6 +230,11 @@
         settings  settings.o  host  host.o  shares  shares.o
         links  links.o  offers  offers.o  peers  peers.o
         nonce  nonce.o  prefs  [%ship (bex 26)]
+      ==
+      :*  %4  files.o  blobs.o  used.o  trash.o  settings.o  host.o
+          shares.o  links.o  offers.o  peers.o  ups.o  waits.o
+          serves.o  dpends.o  acks.o  nonce.o  prefs.o  jobs.o
+          [| 0 0 [0 0] ~ '' '' ~ ~ ~]
       ==
     ::  re-probe the daemon; it answers %info if it's still attached
     =.  live.host  |
@@ -356,9 +393,12 @@
           free+(numb free.host)
           total+(numb total.host)
           ver+s+ver.host
-          port+(numb port.host)
+          ::  an encrypted disk is only reached through the ship
+          port+(numb ?:(on.vault 0 port.host))
           token+s+token.host
       ==
+    ::
+      vault+vault-json
     ::
       shares+a+(turn ~(tap by shares) share-json)
     ::
@@ -466,7 +506,7 @@
   ::
       %host
     ?.  live.host  (respond-json rid 503 (ok-json | 'host disk is offline'))
-    (dsend [%ls rid] [%ls (pax-to-cord pax.l)])
+    (host-ls [%ls rid] pax.l)
   ==
 ::
 ++  listing-json
@@ -525,7 +565,7 @@
     ?.  live.host  (respond-text rid 503 'host disk is offline')
     =/  [off=@ud lim=(unit @ud)]  (open-range rng)
     =^  id  cor  new-id
-    =/  s=serve  [[%http rid] l off lim 0 0 | name dl ?=(^ rng)]
+    =/  s=serve  [[%http rid] l off lim 0 0 | name dl ?=(^ rng) ~]
     =.  serves  (~(put by serves) [our.bowl id] s)
     (pump [our.bowl id])
   ==
@@ -598,7 +638,10 @@
   ::
       %host
     ?.  live.host  (respond-json rid 503 (ok-json | 'host disk is offline'))
-    (dsend [%find rid] [%find '/' q])
+    ?.  on.vault  (dsend [%find rid] [%find '/' q])
+    ?.  =('' vbusy)  (respond-json rid 400 (ok-json | vbusy))
+    ::  the daemon can't match encrypted names; walk and decrypt them
+    (dsend [%vfind rid q] [%walkv '/' |])
   ==
 ::
 ++  search-json
@@ -732,6 +775,7 @@
     =/  id  (rush (jstr o 'id') dem)
     ?~  id  (bad-req rid)
     =.  ups  (~(del by ups) [our.bowl `@uv`u.id])
+    =.  vups.vault  (~(del by vups.vault) [our.bowl `@uv`u.id])
     (ok-req rid)
   ?:  =('forget' kind)
     =.  offers  (~(del by offers) who)
@@ -747,6 +791,8 @@
     =.  cor  (purge u.id)
     =.  cor  give-state
     (ok-req rid)
+  ?:  =('vault' (end [3 5] kind))
+    (vault-op rid kind o)
   ?:  =('empty-trash' kind)
     =/  ids  ~(tap in ~(key by trash))
     |-
@@ -803,6 +849,7 @@
   ?-    vol.l
       %host
     ?.  live.host  (finish to | 'host disk is offline')
+    ?:  on.vault  (vdo-op to op l nu)
     %+  dsend  [%op to op l nu]
     ?-  op
       %mkdir  [%mkdir (pax-to-cord pax.l)]
@@ -1024,6 +1071,7 @@
   ?.  live.host  (respond-json rid 503 (ok-json | 'host disk is offline'))
   ?.  jobs-ok
     (respond-json rid 400 (ok-json | 'update sovnasd on your host to 1.1 or newer to move files between volumes'))
+  ?.  =('' vbusy)  (respond-json rid 400 (ok-json | vbusy))
   =^  id  cor  new-id
   =/  j=job
     :*  l  [(other vol.l) (parent pax.l)]  (last-name pax.l)  |  ~  ~  ~
@@ -1031,10 +1079,13 @@
     ==
   ?-    vol.l
       %host
+    =/  v  ?.(on.vault ~ (vpath pax.l))
+    ?:  &(on.vault ?=(~ v))  (respond-json rid 404 (ok-json | 'not found'))
     =.  jobs  (~(put by jobs) id j)
     =.  cor  (respond-json rid 200 (ok-json & (scot %uv id)))
     =.  cor  give-state
-    (job-ask id %walk [%walk (pax-to-cord pax.l)])
+    ?~  v  (job-ask id %walk [%walk (pax-to-cord pax.l)])
+    (job-ask id %walk [%walkv (pax-to-cord dsk.u.v) |])
   ::
       %ship
     =/  sub  (~(dip tr files) pax.l)
@@ -1071,7 +1122,10 @@
   ^+  cor
   =/  j  (~(got by jobs) id)
   ?-    vol.to.j
-      %host  (job-ask id %mkdirs [%mkdirs (pax-to-cord pax.to.j)])
+      %host
+    ?.  on.vault  (job-ask id %mkdirs [%mkdirs (pax-to-cord pax.to.j)])
+    (vjob-mkdirs id pax.to.j)
+  ::
       %ship
     =/  r  (ship-mkdirs pax.to.j)
     ?:  ?=(%| -.r)  (job-fail id p.r)
@@ -1097,7 +1151,12 @@
       ::  a lone file is renamed, if need be, as its write completes
       =.  jobs  (~(put by jobs) id j(root (snoc pax.to.j name.j)))
       (job-next id)
-    (job-ask id %mkdu [%mkdu (pax-to-cord (snoc pax.to.j name.j))])
+    ?.  on.vault  (job-ask id %mkdu [%mkdu (pax-to-cord (snoc pax.to.j name.j))])
+    =/  d  (vdir pax.to.j)
+    ?~  d  (job-fail id 'destination folder not found')
+    =^  niv  cor  (rand 16 %iv)
+    =.  jobs  (~(put by jobs) id j(step %mkdu))
+    (dsend [%vjob id niv] [%mkdirv (pax-to-cord dsk.u.d) (vcands iv.u.d name.j &) niv])
   ==
 ::
 ++  job-next
@@ -1109,7 +1168,7 @@
   =/  j=job  j(todo t.todo.j)
   =/  dst=pax  (weld root.j rel.it)
   ?.  dir.it
-    =.  jobs  (~(put by jobs) id j(cur `[it 0 '' ~]))
+    =.  jobs  (~(put by jobs) id j(cur `[it 0 '' ~ ~]))
     ?-  vol.to.j
       %host  (job-send id)
       %ship  (job-fetch id)
@@ -1117,7 +1176,13 @@
   ?-    vol.to.j
       %host
     =.  jobs  (~(put by jobs) id j)
-    (job-ask id %mkdir [%mkdir (pax-to-cord dst)])
+    ?.  on.vault  (job-ask id %mkdir [%mkdir (pax-to-cord dst)])
+    =/  v  (vpath dst)
+    ?~  v  (job-fail id 'destination folder not found')
+    =^  niv  cor  (rand 16 %iv)
+    =.  ivs.vault  (~(put by ivs.vault) dsk.u.v niv)
+    %^  job-ask  id  %mkdir
+    [%mkdirv (pax-to-cord (snip dsk.u.v)) ~[[(rear dsk.u.v) full.u.v]] niv]
   ::
       %ship
     =/  r  (ship-mkdirs dst)
@@ -1143,6 +1208,7 @@
   ?~  b  (job-fail id 'missing blob')
   =/  len  (min chunk (sub stored.m (min stored.m off.c)))
   =/  piece=octs  [len (cut 3 [off.c len] q.dat.u.b)]
+  ?:  on.vault  (vjob-send id j c m piece)
   =/  dst=@t  (pax-to-cord (weld root.j rel.item.c))
   =/  tmp  (rap 3 '.sovnas-up-' (scot %uv (end [3 6] (sham id rel.item.c))) ~)
   =.  jobs  (~(put by jobs) id j(cur `c(off (add off.c len))))
@@ -1161,12 +1227,23 @@
   ?~  cur.j  cor
   =/  c  u.cur.j
   =.  cor  (give-job id)
-  %^  job-ask  id  %read
-  [%read (pax-to-cord (weld pax.from.j rel.item.c)) off.c chunk]
+  =/  src=pax  (weld pax.from.j rel.item.c)
+  ?.  on.vault  (job-ask id %read [%read (pax-to-cord src) off.c chunk])
+  ?.  =('' vbusy)  (job-fail id vbusy)
+  ?~  cry.c
+    ::  the header first: it holds the file key
+    =/  v  (vpath src)
+    ?~  v  (job-fail id (rap 3 (pax-to-cord src) ' is gone' ~))
+    (job-ask id %head [%read (pax-to-cord dsk.u.v) 0 head-len:sc])
+  =*  y  u.cry.c
+  =/  bs  (bex lb.y)
+  =/  at  (block-at:sc lb.y (div off.c bs))
+  =/  len  (min (mul (max 1 (div chunk bs)) (add bs tag-len:sc)) (sub sto.y (min sto.y at)))
+  (job-ask id %read [%read dsk.y at len])
 ::  +job-res: the daemon finished what the job asked for
 ::
 ++  job-res
-  |=  [id=@uv body=*]
+  |=  [id=@uv body=* iv=@]
   ^+  cor
   =/  jo  (~(get by jobs) id)
   ?~  jo  cor
@@ -1174,7 +1251,7 @@
   ?+    step.j  cor
       %walk
     ::  [rel dir size mod mime]; a lone file comes back with rel ''
-    =/  ents  ;;((list [@t ? @ud @ud @t]) body)
+    =/  ents  ?.(on.vault ;;((list [@t ? @ud @ud @t]) body) (vjob-ents body))
     =/  dir=?  !(lien ents |=([r=@t *] =('' r)))
     =/  todo=(list item)
       %+  turn  ents
@@ -1195,10 +1272,24 @@
       %rm      (job-done id)
   ::
       %mkdu
-    =.  jobs  (~(put by jobs) id j(root (snoc pax.to.j ;;(@t body))))
+    ?.  on.vault
+      =.  jobs  (~(put by jobs) id j(root (snoc pax.to.j ;;(@t body))))
+      (job-next id)
+    =/  root  (snoc pax.to.j (snag ;;(@ud body) (vnames name.j &)))
+    =/  v  (vpath root)
+    =?  ivs.vault  ?=(^ v)  (~(put by ivs.vault) dsk.u.v iv)
+    =.  jobs  (~(put by jobs) id j(root root))
     (job-next id)
   ::
       %write
+    ?:  on.vault
+      =/  res  ;;([done=? idx=@ud] body)
+      ?~  cur.j  cor
+      ?.  done.res  (job-send id)
+      =/  nm  (snag idx.res (vnames (last-name (weld root.j rel.item.u.cur.j)) &))
+      =?  root.j  =(~ rel.item.u.cur.j)  (snoc (parent root.j) nm)
+      =.  jobs  (~(put by jobs) id j(cur ~, done (add done.j size.item.u.cur.j)))
+      (job-next id)
     =/  res  ;;([done=? fp=@t] body)
     ?~  cur.j  cor
     ?.  done.res  (job-send id)
@@ -1206,7 +1297,43 @@
     =.  jobs  (~(put by jobs) id j(cur ~, done (add done.j size.item.u.cur.j)))
     (job-next id)
   ::
+      %head
+    =+  ;;([size=@ud mime=@t mod=@ud off=@ud data=octs] body)
+    ?~  cur.j  cor
+    =/  c  u.cur.j
+    =/  src  (weld pax.from.j rel.item.c)
+    =/  h  (open-head:sc wrap:vkeys data)
+    =/  len=(unit @ud)  ?~(h ~ (plain-size:sc lb.u.h size))
+    ?:  |(?=(~ h) ?=(~ len))
+      (job-fail id (rap 3 (last-name src) ' does not decrypt' ~))
+    ?:  (gth u.len max-file.settings)
+      (job-fail id (rap 3 (last-name src) ' is too large for in-ship storage' ~))
+    =/  v  (vpath src)
+    ?~  v  (job-fail id (rap 3 (pax-to-cord src) ' is gone' ~))
+    =/  y=vread
+      [(pax-to-cord dsk.u.v) fk.u.h nonce.u.h lb.u.h gz.u.h 0 (nblocks:sc lb.u.h u.len) size]
+    =.  jobs  (~(put by jobs) id j(cur `c(cry `y, item item.c(size u.len))))
+    (job-fetch id)
+  ::
       %read
+    ?:  on.vault
+      =+  ;;([size=@ud mime=@t mod=@ud off=@ud data=octs] body)
+      ?~  cur.j  cor
+      =/  c  u.cur.j
+      ?~  cry.c  (job-fail id 'lost the file key')
+      =*  y  u.cry.c
+      =/  bs  (bex lb.y)
+      =/  bi  (div (sub off head-len:sc) (add bs tag-len:sc))
+      =/  pt  (open-blocks:sc (file-keys:sc fk.y) nonce.y lb.y bi nb.y data)
+      ?~  pt
+        %+  job-fail  id
+        (rap 3 (last-name (weld pax.from.j rel.item.c)) ' did not decrypt; it may have been tampered with' ~)
+      =/  got  (add off.c p.u.pt)
+      =.  c  c(off got, parts (~(put by parts.c) off.c u.pt))
+      ?:  &((lth got size.item.c) !=(0 p.u.pt))
+        =.  jobs  (~(put by jobs) id j(cur `c))
+        (job-fetch id)
+      (job-store id j c gz.y)
     =/  res  ;;([size=@ud mime=@t mod=@ud off=@ud data=octs] body)
     ?~  cur.j  cor
     =/  c  u.cur.j
@@ -1218,21 +1345,92 @@
     ?:  &((lth got size.res) !=(0 p.data.res))
       =.  jobs  (~(put by jobs) id j(cur `c))
       (job-fetch id)
-    ?:  (gth (add used size.res) quota.settings)
-      (job-fail id 'not enough in-ship storage left; raise the limit in Settings')
-    ::  the whole file is here; store it
-    =/  ps  (sort ~(tap by parts.c) |=([a=[@ud *] b=[@ud *]] (lth -.a -.b)))
-    =/  dat=octs  [size.res (can 3 (turn ps tail))]
-    =/  hash=@uvH  (shay p.dat q.dat)
-    =/  old  (~(get by blobs) hash)
-    =.  blobs  (~(put by blobs) hash ?~(old [1 dat] u.old(refs +(refs.u.old))))
-    =?  used  ?=(~ old)  (add used p.dat)
-    =/  dst=pax  (weld root.j rel.item.c)
-    =/  mim  ?:(=('' mime.c) (guess-mime (last-name dst)) mime.c)
-    =/  m=meta  [size.res mim now.bowl %id hash size.res]
-    =.  files  (~(touch tr (~(put tr files) dst [%file m])) (parent dst) now.bowl)
-    =.  jobs  (~(put by jobs) id j(cur ~, done (add done.j size.res)))
-    (job-next id)
+    (job-store id j c |)
+  ==
+::  +job-store: a whole host file is here; keep it in the ship
+::
+++  job-store
+  |=  [id=@uv j=job c=jcur gz=?]
+  ^+  cor
+  =/  size  size.item.c
+  ?:  (gth (add used size) quota.settings)
+    (job-fail id 'not enough in-ship storage left; raise the limit in Settings')
+  =/  ps  (sort ~(tap by parts.c) |=([a=[@ud *] b=[@ud *]] (lth -.a -.b)))
+  =/  dat=octs  [size (can 3 (turn ps tail))]
+  =/  hash=@uvH  (shay p.dat q.dat)
+  =/  old  (~(get by blobs) hash)
+  =.  blobs  (~(put by blobs) hash ?~(old [1 dat] u.old(refs +(refs.u.old))))
+  =?  used  ?=(~ old)  (add used p.dat)
+  =/  dst=pax  (weld root.j rel.item.c)
+  =/  mim  ?:(|(gz =('' mime.c)) (guess-mime (last-name dst)) mime.c)
+  ::  a gzip stream ends with the decoded size, mod 2^32
+  =/  real  ?.(&(gz (gte size 4)) size (cut 3 [(sub size 4) 4] q.dat))
+  =/  m=meta  [real mim now.bowl ?:(gz %gz %id) hash size]
+  =.  files  (~(touch tr (~(put tr files) dst [%file m])) (parent dst) now.bowl)
+  =.  jobs  (~(put by jobs) id j(cur ~, done (add done.j size)))
+  (job-next id)
+::  +vjob-ents: an encrypted %walkv answer as a plain %walk one
+::
+++  vjob-ents
+  |=  body=*
+  ^-  (list [@t ? @ud @ud @t])
+  =/  r  ;;([(unit @) (list vent)] body)
+  ?:  ?=([[%'' *] ~] +.r)
+    =*  v  i.+.r
+    ~[['' | (fall (plain-size:sc 16 size.v) 0) mod.v '']]
+  %+  murn  (vwalk body)
+  |=  [dsk=pax pla=pax enc=? v=vent]
+  ^-  (unit [@t ? @ud @ud @t])
+  ?.  enc  ~
+  =/  e  (ventry (rear pla) v)
+  `[(pax-to-cord pla) dir.e size.e mod.v mime.e]
+::  +vjob-mkdirs: make the folders along a path that don't exist yet
+::
+++  vjob-mkdirs
+  |=  [id=@uv p=pax]
+  ^+  cor
+  =/  kn  name:vkeys
+  =/  d=pax  ~
+  =/  iv  (~(got by ivs.vault) ~)
+  =|  reqs=(list dreq)
+  |-
+  ?^  p
+    =/  [dn=@t full=@t]  (vname kn iv i.p)
+    =/  here  (snoc d dn)
+    =/  nx  (~(get by ivs.vault) here)
+    ?^  nx  $(p t.p, d here, iv u.nx)
+    =^  niv  cor  (rand 16 %iv)
+    =.  ivs.vault  (~(put by ivs.vault) here niv)
+    $(p t.p, d here, iv niv, reqs [[%mkdirv (pax-to-cord d) ~[[dn full]] niv] reqs])
+  ?~  reqs  (job-root id)
+  ::  the daemon answers in order, so only the last one needs waiting on
+  =/  rs  (flop reqs)
+  =.  jobs  (~(jab by jobs) id |=(j=job j(step %mkdirs)))
+  |-
+  ?~  rs  cor
+  ?~  t.rs  (dsend [%job id] i.rs)
+  $(rs t.rs, cor (dsend [%vfix ~] i.rs))
+::  +vjob-send: encrypt and write the next chunk of an in-ship file
+::
+++  vjob-send
+  |=  [id=@uv j=job c=jcur m=meta piece=octs]
+  ^+  cor
+  ?.  =('' vbusy)  (job-fail id vbusy)
+  =/  dst=pax  (weld root.j rel.item.c)
+  =/  d  (vdir (parent dst))
+  ?~  d  (job-fail id 'destination folder not found')
+  =^  up=vup  cor
+    ?^  cry.c  [[fk.u.cry.c nonce.u.cry.c gz.u.cry.c off.c sto.u.cry.c [0 0]] cor]
+    (new-vup ?=(%gz enc.m))
+  =/  at  sto.up
+  =^  out  up  (vseal up piece =(stored.m (add off.c p.piece)))
+  =/  y=vread  [(pax-to-cord dsk.u.d) fk.up nonce.up 16 gz.up 0 0 sto.up]
+  =.  jobs  (~(put by jobs) id j(cur `c(off (add off.c p.piece), cry `y)))
+  =.  cor  (give-job id)
+  =/  tmp  (rap 3 '.sovnas-up-' (scot %uv (end [3 6] (sham id rel.item.c))) ~)
+  %^  job-ask  id  %write
+  :*  %wv  (pax-to-cord dsk.u.d)  tmp  at  out
+      (stored-size:sc 16 stored.m)  (vcands iv.u.d (last-name dst) &)
   ==
 ::  +job-clean: everything is copied; now remove the original
 ::
@@ -1242,7 +1440,14 @@
   =/  j  (~(got by jobs) id)
   =.  cor  (fix-shares %mv from.j `[vol.to.j root.j])
   ?-    vol.from.j
-      %host  (job-ask id %rm [%rm (pax-to-cord pax.from.j)])
+      %host
+    ?.  on.vault  (job-ask id %rm [%rm (pax-to-cord pax.from.j)])
+    =/  v  (vpath pax.from.j)
+    =/  r  ?~(v ~ (to-trash dsk.u.v full.u.v (last-name pax.from.j)))
+    ?:  |(?=(~ v) ?=(~ r))  (job-fail id 'could not move the original to the trash')
+    =.  ivs.vault  (ivs-move dsk.u.v ~)
+    (job-ask id %rm u.r)
+  ::
       %ship
     =/  [gon=(unit tree) rest=tree]  (~(lop tr files) pax.from.j)
     =.  files  (~(touch tr rest) (parent pax.from.j) now.bowl)
@@ -1271,6 +1476,7 @@
   ?-    vol.l
       %host
     ?.  live.host  (finish to | 'host disk is offline')
+    ?:  on.vault  (vup-chunk key to l name off size enc data)
     =/  tmp  (rap 3 '.sovnas-up-' (scot %uv (end [3 6] (sham key))) ~)
     %+  dsend  [%write key to =(size (add off p.data))]
     [%write (pax-to-cord (snoc pax.l name)) tmp off data size]
@@ -1328,6 +1534,7 @@
   =/  s  (~(get by serves) key)
   ?~  s  cor
   =/  s  u.s
+  ?:  &(?=(%host vol.loc.s) on.vault)  (vpump key s)
   ?:  &(!started.s (gth out.s 0))  cor
   ?:  &(started.s (gte off.s end.s))
     ?:  (gth out.s 0)  cor
@@ -1398,6 +1605,7 @@
   =/  s  (~(get by serves) key)
   ?~  s  cor
   =/  s  u.s
+  ?^  cry.s  (vgot-read key s body)
   =+  ;;([size=@ud mime=@t mod=@ud off=@ud data=octs] body)
   =?  mime  =('' mime)  (guess-mime name.s)
   ?:  started.s  (deliver key s off data)
@@ -1406,7 +1614,7 @@
     (abort-stream key s 'range not satisfiable')
   =.  s  s(end end, started &)
   =.  serves  (~(put by serves) key s)
-  =.  cor  (start-stream s off size mime (from-unix mod))
+  =.  cor  (start-stream s off size mime (from-unix mod) %id)
   (deliver key s off data)
 ::
 ++  deliver
@@ -1425,15 +1633,15 @@
 ::  replaces it with the size of the (empty) first frame.
 ::
 ++  start-stream
-  |=  [s=serve off=@ud size=@ud mime=@t mod=@da]
+  |=  [s=serve off=@ud size=@ud mime=@t mod=@da =enc]
   ^+  cor
   =/  len  (sub end.s (min end.s off))
   ?-    -.to.s
       %peer
-    (send ship.to.s [%head id.to.s size mime %id mod off len] ~)
+    (send ship.to.s [%head id.to.s size mime enc mod off len] ~)
   ::
       %http
-    =/  hed  (file-headers name.s mime dl.s %id)
+    =/  hed  (file-headers name.s mime dl.s enc)
     =/  code  ?:(partial.s 206 200)
     =?  hed  &(partial.s !=(0 len))
       (snoc hed ['content-range' (content-range off len size)])
@@ -1615,7 +1823,7 @@
   ::
       %host
     ?.  live.host  (send who [%result id | 'host disk is offline'] ~)
-    (dsend [%peer-ls who id r] [%ls (pax-to-cord pax.l)])
+    (host-ls [%peer-ls who id r] pax.l)
   ==
 ::
 ++  peer-read
@@ -1627,7 +1835,7 @@
   ?-    vol.l
       %host
     ?.  live.host  (send who [%result id | 'host disk is offline'] ~)
-    =.  serves  (~(put by serves) key [[%peer who id] l off lim 0 0 | '' | |])
+    =.  serves  (~(put by serves) key [[%peer who id] l off lim 0 0 | '' | | ~])
     (pump key)
   ::
       %ship
@@ -1638,7 +1846,7 @@
     =/  o  ?:(?=(%gz enc.m) 0 (min off stored.m))
     =/  e  ?:(|(?=(%gz enc.m) ?=(~ lim)) stored.m (min stored.m u.lim))
     =/  e  (max o e)
-    =.  serves  (~(put by serves) key [[%peer who id] l o `e e 0 & '' | |])
+    =.  serves  (~(put by serves) key [[%peer who id] l o `e e 0 & '' | | ~])
     =.  cor  (send who [%head id stored.m mime.m enc.m mod.m o (sub e o)] ~)
     (pump key)
   ==
@@ -1753,9 +1961,12 @@
         %info
       =,  u.m
       =.  host  [& root free total ver port token.host]
-      give-state
+      =.  cor  give-state
+      vault-probe
     ::
-      %changed  (give-changed our.bowl [%host (cord-to-pax p.u.m)])
+        %changed
+      ?:  on.vault  cor
+      (give-changed our.bowl [%host (cord-to-pax p.u.m)])
       %res      (on-dres id.u.m ok.u.m body.u.m)
     ==
   ==
@@ -1765,10 +1976,15 @@
   =.  live.host  |
   =/  ds  ~(tap by dpends)
   =.  dpends  ~
+  =.  vups.vault  ~
   =.  cor  give-state
-  |-
-  ?~  ds  cor
-  $(ds t.ds, cor (dpend-fail q.i.ds 'host disk disconnected'))
+  =.  cor
+    |-
+    ?~  ds  cor
+    $(ds t.ds, cor (dpend-fail q.i.ds 'host disk disconnected'))
+  ::  an encryption pass starts over when the daemon is back
+  =?  mig.vault  &(?=(^ mig.vault) !fin.u.mig.vault)  `new-mig
+  cor
 ::
 ++  dpend-fail
   |=  [p=dpend msg=@t]
@@ -1788,6 +2004,31 @@
     (abort-stream key.p u.s msg)
   ::
     %write    (finish to.p | msg)
+  ::
+      %vault
+    ?~  rid.p
+      ?.  &(=(%info step.p) on.vault)  cor
+      =.  lock.vault  (rap 3 'cannot read the vault file: ' msg ~)
+      give-state
+    (respond-json u.rid.p 502 (ok-json | msg))
+  ::
+      %vhead
+    =/  s  (~(get by serves) key.p)
+    ?~  s  cor
+    (abort-stream key.p u.s msg)
+  ::
+      %vop
+    =.  cor  vault-resync
+    (finish to.p | msg)
+  ::
+      %vjob
+    =.  cor  vault-resync
+    (job-fail id.p msg)
+  ::
+    %vwrite  (finish to.p | msg)
+    %vfind   (respond-json rid.p 502 (ok-json | msg))
+    %mig     (mig-fail step.p msg)
+    %vfix    vault-resync
   ==
 ::
 ++  on-dres
@@ -1799,12 +2040,49 @@
   ?.  ok
     (dpend-fail u.p ?@(body ;;(@t body) 'daemon error'))
   ?-    -.u.p
-    %ls       (respond-json rid.u.p 200 (listing-json %owner (dents body)))
-    %html     (pub-page rid.u.p token.u.p sub.u.p (dents body))
-    %peer-ls  (send ship.u.p [%listing id.u.p role.u.p (dents body)] ~)
+    %ls       (respond-json rid.u.p 200 (listing-json %owner (xdents body)))
+    %html     (pub-page rid.u.p token.u.p sub.u.p (xdents body))
+    %peer-ls  (send ship.u.p [%listing id.u.p role.u.p (xdents body)] ~)
     %read     (got-read key.u.p body)
     %df       cor
-    %job      (job-res id.u.p body)
+    %job      (job-res id.u.p body 0)
+    %vjob     (job-res id.u.p body iv.u.p)
+    %vhead    (vgot-head key.u.p body)
+    %vault    (vault-res step.u.p rid.u.p body)
+    %mig      (mig-res step.u.p body)
+    %vfix     cor
+  ::
+      %vop
+    =*  q  u.p
+    =.  ivs.vault
+      ?-  op.q
+        %mkdir  (~(put by ivs.vault) dst.q iv.q)
+        %rm     (ivs-move src.q ~)
+        %mv     (ivs-move src.q `dst.q)
+      ==
+    =.  cor  (fix-shares [op loc nu]:q)
+    =.  cor  (finish to.q & (last-name pax:(fall nu.q loc.q)))
+    =.  cor  (give-changed our.bowl [%host (parent pax.loc.q)])
+    ?~  nu.q  cor
+    (give-changed our.bowl [%host (parent pax.u.nu.q)])
+  ::
+      %vwrite
+    =/  res  ;;([done=? idx=@ud] body)
+    ?.  done.res  (finish to.u.p & '')
+    =.  cor  (finish to.u.p & (snag idx.res names.u.p))
+    (give-changed our.bowl [%host dir.u.p])
+  ::
+      %vfind
+    =/  qt  (trip q.u.p)
+    =/  hits=(list [pax entry])
+      %+  murn  (vwalk body)
+      |=  [dsk=pax pla=pax enc=? v=vent]
+      ^-  (unit [pax entry])
+      ?.  enc  ~
+      =/  nm  (rear pla)
+      ?~  (find qt (cass (trip nm)))  ~
+      `[pla (ventry nm v)]
+    (respond-json rid.u.p 200 (search-json %host (scag 200 hits)))
   ::
       %op
     =/  name  ?@(body ;;(@t body) '')
@@ -1838,6 +2116,754 @@
   |=  [name=@t dir=? size=@ud mod=@ud mime=@t]
   [name dir size (from-unix mod) mime]
 ::
+::  +|  the encrypted host disk
+::
+::    With encryption on, sovnasd only ever holds ciphertext under
+::    encrypted names (docs/encryption.md).  Every host path is
+::    translated here: each part of a path is sealed with the IV of
+::    the folder it's in, and we cache folder IVs by disk path in
+::    ivs.vault.  The volume key lives only in our state; the vault
+::    file on disk holds it wrapped under the recovery key and under
+::    this ship's Jael key.
+::
+++  vkeys  (vol-keys:sc vk.vault)
+++  trash-dsk  `pax`~['.sovnas-trash']
+++  unencrypted  'application/x-sovnas-unencrypted'
+::  +vok: sovnasd 1.2 added what an encrypted disk needs
+::
+++  vok
+  ^-  ?
+  =/  v  (rush ver.host ;~(plug dem ;~(pfix dot dem) ;~(pfix dot dem)))
+  ?~  v  |
+  |((gth -.u.v 1) &(=(1 -.u.v) (gte +<.u.v 2)))
+::  +vbusy: why the encrypted host disk can't be used now, or ''
+::
+++  vbusy
+  ^-  @t
+  ?.  on.vault  ''
+  ?.  =('' lock.vault)  lock.vault
+  ?:  =(0 vk.vault)  'the host disk is locked; unlock it with your recovery key in Settings'
+  ?:  &(?=(^ mig.vault) !fin.u.mig.vault)
+    'the host disk is being encrypted; try again when that finishes'
+  ''
+::  +vls-ok: listing works while encrypting, too
+::
+++  vls-ok  &(on.vault !=(0 vk.vault) =('' lock.vault))
+::
+++  rand
+  |=  [n=@ud salt=@]
+  ^-  [@ _cor]
+  :-  (end [3 n] (shas %sovnas-rand (mix salt (mix eny.bowl nonce))))
+  cor(nonce +(nonce))
+::
+++  our-ring
+  ^-  (unit [life=@ud ring=@])
+  %-  mole  |.
+  =/  l=@ud  .^(@ud %j /(scot %p our.bowl)/life/(scot %da now.bowl)/(scot %p our.bowl))
+  [l .^(@ %j /(scot %p our.bowl)/vein/(scot %da now.bowl)/(scot %ud l))]
+::
+++  ship-open
+  |=  box=octs
+  ^-  (unit @)
+  =/  r  our-ring
+  ?~  r  ~
+  (open-vault:sc 2 (ship-kek:sc ring.u.r) box)
+::  +vname: a name as stored in a folder with this IV, [disk full]
+::
+++  vname
+  |=  [kn=@ iv=@ n=@t]
+  ^-  [@t @t]
+  =/  e  (disk-name:sc (seal-name:sc kn iv n))
+  ?-(-.e %& [p.e ''], %| [disk.p.e full.p.e])
+::  +vnames: names to try for n: n, then n (1), n (2)... if .many
+::
+++  vnames
+  |=  [n=@t many=?]
+  ^-  (list @t)
+  ?.  many  ~[n]
+  [n (turn (gulf 1 40) |=(i=@ud (bump-name n i)))]
+::
+++  vcands
+  |=  [iv=@ n=@t many=?]
+  ^-  (list [@t @t])
+  =/  kn  name:vkeys
+  (turn (vnames n many) |=(m=@t (vname kn iv m)))
+::  +vpath-at: where plaintext path .p under the folder at disk path
+::  .top is on disk: its disk path, the full encoded name of its last
+::  part if that's long ('' if not), and the IV of the folder it's in
+::  (for p ~, the folder's own).  ~ if a folder on the way is unknown.
+::
+++  vpath-at
+  |=  [top=pax p=pax]
+  ^-  (unit [dsk=pax full=@t iv=@])
+  =/  iv  (~(get by ivs.vault) top)
+  ?~  iv  ~
+  ?~  p  `[top '' u.iv]
+  =/  kn  name:vkeys
+  =/  d  top
+  =/  i  u.iv
+  |-
+  =/  [dn=@t full=@t]  (vname kn i i.p)
+  =/  here  (snoc d dn)
+  ?~  t.p  `[here full i]
+  =/  nx  (~(get by ivs.vault) here)
+  ?~  nx  ~
+  $(p t.p, d here, i u.nx)
+::
+++  vpath  |=(p=pax (vpath-at ~ p))
+::  +vdir: a plaintext folder's disk path and its own IV
+::
+++  vdir
+  |=  p=pax
+  ^-  (unit [dsk=pax iv=@])
+  =/  v  (vpath p)
+  ?~  v  ~
+  ?~  p  `[dsk.u.v iv.u.v]
+  =/  iv  (~(get by ivs.vault) dsk.u.v)
+  ?~  iv  ~
+  `[dsk.u.v u.iv]
+::  +ivs-move: folders under disk path .a moved to .b, or went (~)
+::
+++  ivs-move
+  |=  [a=pax b=(unit pax)]
+  ^+  ivs.vault
+  =/  n  (lent a)
+  %-  ~(gas by *(map pax @))
+  %+  murn  ~(tap by ivs.vault)
+  |=  [k=pax v=@]
+  ^-  (unit [pax @])
+  ?.  =(a (scag n k))  `[k v]
+  ?~  b  ~
+  `[(weld u.b (slag n k)) v]
+::
+::  a row of an %lsv or %walkv answer; for %walkv, .name is the disk
+::  path relative to where the walk started
+::
++$  vent  [name=@t full=@t dir=? size=@ud mod=@ud sub=(unit @)]
+::
+++  ventry
+  |=  [n=@t v=vent]
+  ^-  entry
+  :*  n  dir.v
+      ?:(dir.v 0 (fall (plain-size:sc 16 size.v) (sub size.v (min size.v head-len:sc))))
+      (from-unix mod.v)
+      ?:(dir.v '' (guess-mime n))
+  ==
+::  +vdents: a listing with names decrypted.  Anything that isn't
+::  encrypted is listed as it is, marked as such.
+::
+++  vdents
+  |=  body=*
+  ^-  (list entry)
+  =/  r  ((soft ,[(unit @) (list vent)]) body)
+  ?~  r  (dents body)
+  =/  kn  name:vkeys
+  =/  iv  -.u.r
+  %+  turn  +.u.r
+  |=  v=vent
+  ^-  entry
+  =/  n=(unit @t)
+    ?~  iv  ~
+    (open-name:sc kn u.iv ?:(=('' full.v) name.v full.v))
+  ?~  n  [name.v dir.v size.v (from-unix mod.v) unencrypted]
+  (ventry u.n v)
+::  +xdents: a listing, whichever kind
+::
+++  xdents  |=(body=* ?.(on.vault (dents body) (vdents body)))
+::  +vwalk: a %walkv answer, parents first, with plaintext paths
+::  relative to where the walk started.  .enc says whether the entry
+::  itself is encrypted; the rest keep their names as they are.
+::
+++  vwalk
+  |=  body=*
+  ^-  (list [dsk=pax pla=pax enc=? v=vent])
+  =/  r  ;;([(unit @) (list vent)] body)
+  =/  kn  name:vkeys
+  =|  seen=(map pax [pla=pax iv=(unit @)])
+  =/  es  +.r
+  =|  out=(list [dsk=pax pla=pax enc=? v=vent])
+  |-
+  ?~  es  (flop out)
+  =/  dsk  (cord-to-pax name.i.es)
+  ?~  dsk  $(es t.es)
+  =/  par  (snip `pax`dsk)
+  =/  pi=[pla=pax iv=(unit @)]
+    ?~  par  [~ -.r]
+    (~(gut by seen) par [par ~])
+  =/  raw  (rear dsk)
+  =/  n=(unit @t)
+    ?~  iv.pi  ~
+    (open-name:sc kn u.iv.pi ?:(=('' full.i.es) raw full.i.es))
+  =/  pla  (snoc pla.pi (fall n raw))
+  =?  seen  dir.i.es  (~(put by seen) dsk [pla ?~(n ~ sub.i.es)])
+  $(es t.es, out [[dsk pla ?=(^ n) i.es] out])
+::
+::  +host-ls: list a host folder, for whoever .p is
+::
+++  host-ls
+  |=  [p=dpend l=pax]
+  ^+  cor
+  ?.  on.vault  (dsend p [%ls (pax-to-cord l)])
+  ?.  vls-ok  (dpend-fail p vbusy)
+  =/  v  (vpath l)
+  ?~  v  (dpend-fail p 'not found')
+  (dsend p [%lsv (pax-to-cord dsk.u.v)])
+::
+::  +vault-probe: what's on the disk?  Each time the daemon connects.
+::
+++  vault-probe
+  ^+  cor
+  ?:  vok  (dsend [%vault %info ~] [%vault ~])
+  ?.  on.vault  cor
+  =.  lock.vault  'update sovnasd on your host to 1.2 or newer; this host disk is encrypted'
+  give-state
+::
+++  vault-res
+  |=  [step=?(%info %put %root %trash %sync) rid=(unit @ta) body=*]
+  ^+  cor
+  ?-    step
+      %info
+    =+  ;;([v=(unit octs) riv=(unit @) tiv=(unit @)] body)
+    ?~  v
+      ?.  on.vault  cor
+      ::  the daemon serves another folder now, a plain one.  Keep the
+      ::  key, in case it comes back to the encrypted one.
+      ?.  =(root.host root.vault)
+        =.  vault  vault(on |, lock '', mig ~, ivs ~)
+        give-state
+      ::  the vault file is gone from this folder; the owner decides
+      =.  lock.vault  'the vault file is missing from the host disk'
+      give-state
+    =/  vs  (vault-slots:sc u.v)
+    ?~  vs
+      =.  vault  vault(on &, lock 'the vault file on the host disk is damaged')
+      give-state
+    ::  someone else's vault? (the root moved to another one)
+    =?  vk.vault  !=(vid.u.vs vid.vault)  0
+    =.  vault  vault(on &, vid vid.u.vs, box u.v, lock '', root root.host)
+    =?  vk.vault  =(0 vk.vault)  (fall (ship-open u.v) 0)
+    ?:  =(0 vk.vault)  give-state                   ::  locked
+    ?~  riv
+      =.  lock.vault  'the root of the host disk has lost its .sovnas-diriv'
+      give-state
+    =.  ivs.vault  (~(put by ivs.vault) ~ u.riv)
+    =?  ivs.vault  ?=(^ tiv)  (~(put by ivs.vault) trash-dsk u.tiv)
+    ::  a key for this ship's current life, after a rekey
+    =.  cor  ship-slot
+    =^  niv  cor  (rand 16 %iv)
+    =?  cor  ?=(~ tiv)  (dsend [%vault %trash ~] [%setiv '/.sovnas-trash' niv])
+    =.  cor  (dsend [%vault %sync ~] [%walkv '/' &])
+    ::  an encryption pass cut short by a disconnect starts over
+    =.  cor  give-state
+    =/  mu  mig.vault
+    ?.  &(?=(^ mu) !fin.u.mu)  cor
+    =.  mig.vault  ~
+    mig-start
+  ::
+      %put
+    ?~  rid  cor
+    ?.  on.vault
+      ::  setting up: give the root an IV
+      =^  niv  cor  (rand 16 %iv)
+      (dsend [%vault %root rid] [%setiv '/' niv])
+    ::  a new recovery key
+    =.  cor  (respond-json u.rid 200 (ok-json & ''))
+    give-state
+  ::
+      %root
+    =.  ivs.vault  (~(put by ivs.vault) ~ ;;(@ body))
+    =^  niv  cor  (rand 16 %iv)
+    (dsend [%vault %trash rid] [%setiv '/.sovnas-trash' niv])
+  ::
+      %trash
+    =.  ivs.vault  (~(put by ivs.vault) trash-dsk ;;(@ body))
+    ?~  rid  cor
+    ?:  on.vault
+      ::  the vault file was put back
+      =.  lock.vault  ''
+      =.  cor  (respond-json u.rid 200 (ok-json & ''))
+      vault-probe
+    =/  w  want.vault
+    ?~  w  (respond-json u.rid 400 (ok-json | 'setup was cancelled'))
+    =.  vault  vault(on &, vk vk.u.w, vid vid.u.w, want ~, lock '', root root.host)
+    =.  cor  (respond-json u.rid 200 (ok-json & ''))
+    mig-start
+  ::
+      %sync
+    =/  keep=(list [pax @])
+      %+  murn  `(list pax)`~[~ trash-dsk]
+      |=(k=pax (bind (~(get by ivs.vault) k) |=(v=@ [k v])))
+    =.  ivs.vault
+      %-  ~(gas by (~(gas by *(map pax @)) keep))
+      %+  murn  (vwalk body)
+      |=  [dsk=pax pla=pax enc=? v=vent]
+      ^-  (unit [pax @])
+      ?.  &(enc dir.v ?=(^ sub.v))  ~
+      `[dsk u.sub.v]
+    cor
+  ==
+::  +vault-resync: reload folder IVs (after something failed)
+::
+++  vault-resync
+  ^+  cor
+  ?.  &(live.host vls-ok)  cor
+  (dsend [%vault %sync ~] [%walkv '/' &])
+::  +ship-slot: make sure the vault opens with this ship's current key
+::
+++  ship-slot
+  ^+  cor
+  =/  r  our-ring
+  ?~  r  cor
+  =/  vs  (vault-slots:sc box.vault)
+  ?~  vs  cor
+  ?^  (find ~[[2 life.u.r]] slots.u.vs)  cor
+  =/  nb  (vault-put:sc box.vault vk.vault 2 life.u.r (ship-kek:sc ring.u.r))
+  ?~  nb  cor
+  =.  box.vault  u.nb
+  (dsend [%vault %put ~] [%put-vault u.nb])
+::
+::  +vault-op: the owner's encryption settings
+::
+++  vault-op
+  |=  [rid=@ta kind=@t o=(map @t json)]
+  ^+  cor
+  ?:  =('vault-start' kind)
+    ?:  &(on.vault !=('' vbusy))  (respond-json rid 400 (ok-json | vbusy))
+    ?.  |(on.vault &(live.host vok))
+      (respond-json rid 400 (ok-json | 'connect sovnasd 1.2 or newer on your host first'))
+    =^  vk  cor  (rand 32 %vk)
+    =^  rk  cor  (rand 32 %rk)
+    =^  vid  cor  (rand 16 %vid)
+    =.  want.vault  `[?:(on.vault vk.vault vk) rk ?:(on.vault vid.vault vid)]
+    (respond-json rid 200 (ok-json & (en-recovery:sc rk)))
+  ?:  =('vault-cancel' kind)
+    =.  want.vault  ~
+    (ok-req rid)
+  ?:  =('vault-confirm' kind)
+    =/  w  want.vault
+    ?~  w  (respond-json rid 400 (ok-json | 'nothing to confirm'))
+    =/  [vk=@ rk=@ vid=@]  u.w
+    =/  txt  (trip (en-recovery:sc rk))
+    =/  end  (crip (slag (sub (lent txt) 5) txt))
+    =/  got  (crip (cuss (skip (trip (jstr o 'last')) |=(c=@tD |(=(' ' c) =('-' c))))))
+    ?.  =(end got)
+      (respond-json rid 400 (ok-json | 'that is not how your recovery key ends'))
+    ?:  on.vault
+      ::  replace the recovery key; the files don't change
+      ?.  =('' vbusy)  (respond-json rid 400 (ok-json | vbusy))
+      =/  nb  (vault-put:sc box.vault vk.vault 1 0 (recovery-kek:sc rk))
+      ?~  nb  (respond-json rid 500 (ok-json | 'the vault file is damaged'))
+      =.  vault  vault(box u.nb, want ~)
+      (dsend [%vault %put `rid] [%put-vault u.nb])
+    ?.  &(live.host vok)
+      (respond-json rid 400 (ok-json | 'connect sovnasd 1.2 or newer on your host first'))
+    =/  r  our-ring
+    =/  slots=(list [@ud @ud @])
+      :-  [1 0 (recovery-kek:sc rk)]
+      ?~(r ~ [2 life.u.r (ship-kek:sc ring.u.r)]~)
+    =/  box  (seal-vault:sc vid vk slots)
+    =.  vault  vault(box box, ivs ~)
+    (dsend [%vault %put `rid] [%put-vault box])
+  ?:  =('vault-unlock' kind)
+    ?.  &(on.vault =(0 vk.vault))  (respond-json rid 400 (ok-json | 'the host disk is not locked'))
+    =/  rk  (de-recovery:sc (jstr o 'key'))
+    ?~  rk
+      (respond-json rid 400 (ok-json | 'that is not a valid recovery key; check it for typos'))
+    =/  vk  (open-vault:sc 1 (recovery-kek:sc u.rk) box.vault)
+    ?~  vk
+      (respond-json rid 400 (ok-json | 'that recovery key does not open this host disk'))
+    =.  vk.vault  u.vk
+    =.  cor  (respond-json rid 200 (ok-json & ''))
+    ::  wrap the key for this ship again, then load folder IVs
+    =.  cor  ship-slot
+    vault-probe
+  ?:  =('vault-restore' kind)
+    ?.  &(on.vault !=(0 vk.vault) live.host vok)  (bad-req rid)
+    =.  cor  (dsend [%vault %put ~] [%put-vault box.vault])
+    =^  niv  cor  (rand 16 %iv)
+    (dsend [%vault %root `rid] [%setiv '/' niv])
+  ?:  =('vault-forget' kind)
+    ::  this folder isn't encrypted after all (its vault file is gone)
+    ?.  &(on.vault =('the vault file is missing from the host disk' lock.vault))
+      (bad-req rid)
+    =.  vault  vault(on |, lock '', mig ~, ivs ~)
+    =.  cor  give-state
+    (ok-req rid)
+  ?:  =('vault-encrypt' kind)
+    ?.  vls-ok  (bad-req rid)
+    ?:  &(?=(^ mig.vault) !fin.u.mig.vault)  (ok-req rid)
+    =.  mig.vault  ~
+    =.  cor  mig-start
+    (ok-req rid)
+  ?:  =('vault-dismiss' kind)
+    =?  mig.vault  &(?=(^ mig.vault) fin.u.mig.vault)  ~
+    =.  cor  give-state
+    (ok-req rid)
+  (bad-req rid)
+::
+++  vault-json
+  ^-  json
+  =,  enjs:format
+  %-  pairs
+  :~  on+b+on.vault
+      locked+b+&(on.vault =(0 vk.vault))
+      problem+s+lock.vault
+      ok+b+vok
+      setup+b+?=(^ want.vault)
+    ::
+      :-  'mig'
+      ?~  mig.vault  ~
+      =*  m  u.mig.vault
+      %-  pairs
+      :~  done+(numb done.m)
+          total+(numb total.m)
+          left+(numb (add (lent todo.m) ?~(cur.m 0 1)))
+          bad+(numb bad.m)
+          msg+s+msg.m
+          fin+b+fin.m
+      ==
+  ==
+::
+::  +|  encrypted streams and uploads
+::
+::  +vpump: like +pump, for an encrypted host file.  The header comes
+::  first (it holds the file key), then whole blocks, decrypted here.
+::
+++  vpump
+  |=  [key=[ship @uv] s=serve]
+  ^+  cor
+  ?.  =('' vbusy)  (abort-stream key s vbusy)
+  ?~  cry.s
+    ?:  (gth out.s 0)  cor
+    =/  v  (vpath pax.loc.s)
+    ?~  v  (abort-stream key s 'not found')
+    =.  serves  (~(put by serves) key s(out 1))
+    (dsend [%vhead key] [%read (pax-to-cord dsk.u.v) 0 head-len:sc])
+  =*  c  u.cry.s
+  ?:  (gte off.s end.s)
+    ?:  (gth out.s 0)  cor
+    (stream-done key s)
+  ?:  (gte out.s window)  cor
+  =/  bs  (bex lb.c)
+  =/  bi  (div off.s bs)
+  =/  k  (min (max 1 (div chunk bs)) (sub (div (add end.s (dec bs)) bs) bi))
+  =/  at  (block-at:sc lb.c bi)
+  =/  len  (min (mul k (add bs tag-len:sc)) (sub sto.c (min sto.c at)))
+  =.  s  s(off (mul (add bi k) bs), out +(out.s))
+  =.  serves  (~(put by serves) key s)
+  =.  cor  (dsend [%read key] [%read dsk.c at len])
+  $
+::
+++  vgot-head
+  |=  [key=[ship @uv] body=*]
+  ^+  cor
+  =/  s  (~(get by serves) key)
+  ?~  s  cor
+  =/  s  u.s
+  =+  ;;([size=@ud mime=@t mod=@ud off=@ud data=octs] body)
+  =/  h  (open-head:sc wrap:vkeys data)
+  =/  len=(unit @ud)  ?~(h ~ (plain-size:sc lb.u.h size))
+  ?:  |(?=(~ h) ?=(~ len))  (abort-stream key s 'this file does not decrypt')
+  =/  v  (vpath pax.loc.s)
+  ?~  v  (abort-stream key s 'not found')
+  =*  hd  u.h
+  =/  nm  (last-name pax.loc.s)
+  ::  gzipped files always go whole
+  =/  beg  ?:(gz.hd 0 off.s)
+  =/  end  ?:(gz.hd u.len ?~(lim.s u.len (min u.len u.lim.s)))
+  ?:  &((gte beg end) !=(0 u.len))
+    (abort-stream key s 'range not satisfiable')
+  =/  bs  (bex lb.hd)
+  =.  s
+    %=  s
+      off      (mul bs (div beg bs))
+      end      end
+      started  &
+      out      0
+      partial  &(partial.s !gz.hd)
+      cry      `[(pax-to-cord dsk.u.v) fk.hd nonce.hd lb.hd gz.hd beg (nblocks:sc lb.hd u.len) size]
+    ==
+  =.  serves  (~(put by serves) key s)
+  =.  cor  (start-stream s beg u.len (guess-mime nm) (from-unix mod) ?:(gz.hd %gz %id))
+  (vpump key s)
+::
+++  vgot-read
+  |=  [key=[ship @uv] s=serve body=*]
+  ^+  cor
+  ?~  cry.s  cor
+  =*  c  u.cry.s
+  =+  ;;([size=@ud mime=@t mod=@ud off=@ud data=octs] body)
+  =/  bs  (bex lb.c)
+  =/  bi  (div (sub off head-len:sc) (add bs tag-len:sc))
+  =/  pt  (open-blocks:sc (file-keys:sc fk.c) nonce.c lb.c bi nb.c data)
+  ?~  pt
+    (abort-stream key s 'this file did not decrypt; it may have been tampered with')
+  =/  at  (mul bi bs)
+  =/  from  (max at beg.c)
+  =/  to  (min end.s (add at p.u.pt))
+  =/  n  (sub (max from to) from)
+  =/  piece=octs  [n (cut 3 [(sub from at) n] q.u.pt)]
+  ::  a peer stream's slot frees up when the peer acks the data
+  ?:  &(?=(%peer -.to.s) !=(0 n))
+    (send-piece s from piece)
+  =?  cor  !=(0 n)  (send-piece s from piece)
+  =.  serves  (~(put by serves) key s(out ?:(=(0 out.s) 0 (dec out.s))))
+  (pump key)
+::  +vseal: encrypt the next piece of a file; the start of a block is
+::  held back until the rest of it arrives, unless this is the end
+::
+++  vseal
+  |=  [up=vup data=octs last=?]
+  ^-  [octs vup]
+  =/  bs  (bex 16)
+  =/  buf=octs  (cat-octs:sc ~[rest.up data])
+  =/  take  ?:(last p.buf (mul bs (div p.buf bs)))
+  =/  blk  (div (sub got.up p.rest.up) bs)
+  =/  body
+    (seal-blocks:sc (file-keys:sc fk.up) nonce.up 16 blk last [take (end [3 take] q.buf)])
+  =/  hed=octs
+    ?.  =(0 sto.up)  [0 0]
+    (seal-head:sc wrap:vkeys 16 gz.up nonce.up fk.up)
+  =/  out  (cat-octs:sc ~[hed body])
+  :-  out
+  up(got (add got.up p.data), sto (add sto.up p.out), rest [(sub p.buf take) (rsh [3 take] q.buf)])
+::
+++  new-vup
+  |=  gz=?
+  ^-  [vup _cor]
+  =^  fk  cor  (rand 32 %fk)
+  =^  nc  cor  (rand 16 %nonce)
+  [[fk nc gz 0 0 [0 0]] cor]
+::
+++  vup-chunk
+  |=  [key=[ship @uv] to=dest l=loc name=@t off=@ud size=@ud =enc data=octs]
+  ^+  cor
+  ?.  =('' vbusy)  (finish to | vbusy)
+  ?:  ?=(%gz enc)  (finish to | 'compressed uploads cannot go to an encrypted host disk')
+  =/  d  (vdir pax.l)
+  ?~  d  (finish to | 'folder not found')
+  =/  u  (~(get by vups.vault) key)
+  ?:  &(?=(~ u) !=(0 off))  (finish to | 'upload not started')
+  =^  up=vup  cor  ?^(u [u.u cor] (new-vup |))
+  ?.  =(off got.up)
+    =.  vups.vault  (~(del by vups.vault) key)
+    (finish to | 'chunk out of order')
+  =/  last  =(size (add off p.data))
+  =/  at  sto.up
+  =^  out  up  (vseal up data last)
+  =.  vups.vault
+    ?:(last (~(del by vups.vault) key) (~(put by vups.vault) key up))
+  ?:  &(!last =(0 p.out))  (finish to & '')
+  =/  tmp  (rap 3 '.sovnas-up-' (scot %uv (end [3 6] (sham key))) ~)
+  %+  dsend  [%vwrite key to pax.l (vnames name &) last]
+  [%wv (pax-to-cord dsk.u.d) tmp at out (stored-size:sc 16 size) (vcands iv.u.d name &)]
+::
+++  vdo-op
+  |=  [to=dest =op l=loc nu=(unit loc)]
+  ^+  cor
+  ?.  =('' vbusy)  (finish to | vbusy)
+  ?~  pax.l  (finish to | 'not on the root')
+  =/  v  (vpath pax.l)
+  ?~  v  (finish to | 'not found')
+  ?-    op
+      %mkdir
+    =^  iv  cor  (rand 16 %iv)
+    %+  dsend  [%vop to op l nu dsk.u.v dsk.u.v iv]
+    [%mkdirv (pax-to-cord (snip dsk.u.v)) ~[[(rear dsk.u.v) full.u.v]] iv]
+  ::
+      %rm
+    =/  r  (to-trash dsk.u.v full.u.v (last-name pax.l))
+    ?~  r  (finish to | 'the host-disk trash is missing')
+    (dsend [%vop to op l nu dsk.u.v trash-dsk 0] u.r)
+  ::
+      %mv
+    ?~  nu  (finish to | 'bad destination')
+    ?:  (is-prefix pax.l pax.u.nu)  (finish to | 'cannot move a folder into itself')
+    =/  w  (vpath pax.u.nu)
+    ?:  |(?=(~ w) ?=(~ pax.u.nu))  (finish to | 'destination folder not found')
+    %+  dsend  [%vop to op l nu dsk.u.v dsk.u.w 0]
+    :^  %mvv  (pax-to-cord dsk.u.v)  !=('' full.u.v)
+    [(pax-to-cord (snip dsk.u.w)) ~[[(rear dsk.u.w) full.u.w]]]
+  ==
+::  +to-trash: move something into the encrypted trash
+::
+++  to-trash
+  |=  [dsk=pax full=@t name=@t]
+  ^-  (unit dreq)
+  =/  tiv  (~(get by ivs.vault) trash-dsk)
+  ?~  tiv  ~
+  =/  tn  (rap 3 (crip (a-co:co (div (sub now.bowl ~1970.1.1) ~s1))) '-' name ~)
+  `[%mvv (pax-to-cord dsk) !=('' full) (pax-to-cord trash-dsk) (vcands u.tiv tn &)]
+::
+::  +|  encrypting what's still plain
+::
+::    Turning encryption on, or finding plain files later, starts a
+::    pass that encrypts each plain file into its encrypted place and
+::    then deletes the original.  It plans from the disk itself, so it
+::    can start over at any time: anything already encrypted is left
+::    alone, and a file encrypted just before a crash is only deleted.
+::
+++  new-mig  ^-  mig  [~ ~ ~ ~ 0 0 0 '' |]   ::  (a bunt has fin=&)
+::
+++  mig-start
+  ^+  cor
+  ?.  &(vls-ok live.host)  cor
+  ?:  &(?=(^ mig.vault) !fin.u.mig.vault)  cor
+  =.  mig.vault  `new-mig
+  =.  cor  give-state
+  (dsend [%mig %walk] [%walkv '/' |])
+::
+++  mig-plan
+  |=  [tr=? body=*]
+  ^+  cor
+  =/  mu  mig.vault
+  ?~  mu  cor
+  =/  m  u.mu
+  =/  top=pax  ?:(tr trash-dsk ~)
+  =/  es  (vwalk body)
+  ::  what's encrypted already, to pick up after a crash
+  =/  have=(map pax @ud)
+    %-  ~(gas by *(map pax @ud))
+    %+  murn  es
+    |=  [dsk=pax pla=pax enc=? v=vent]
+    ^-  (unit [pax @ud])
+    ?.  &(enc !dir.v)  ~
+    `[pla (fall (plain-size:sc 16 size.v) 0)]
+  =.  m
+    |-
+    ?~  es  m
+    =/  [dsk=pax pla=pax enc=? v=vent]  i.es
+    ?:  enc  $(es t.es)
+    =/  src  (weld top dsk)
+    ?:  dir.v  $(es t.es, dirs.m [[tr pla] dirs.m], rms.m [src rms.m])
+    =/  dst  ?:(=(`size.v (~(get by have) pla)) ~ pla)
+    $(es t.es, todo.m [[tr src dst size.v] todo.m], total.m (add total.m size.v))
+  =.  mig.vault  `m
+  ?.  tr  (dsend [%mig %twalk] [%walkv '/.sovnas-trash' |])
+  =.  mig.vault  `m(dirs (flop dirs.m), todo (flop todo.m))
+  =.  cor  give-state
+  mig-next
+::
+++  mig-next
+  ^+  cor
+  ?.  live.host  cor
+  =/  mu  mig.vault
+  ?~  mu  cor
+  =/  m  u.mu
+  ?:  fin.m  cor
+  ::  folders first
+  ?^  dirs.m
+    =.  mig.vault  `m(dirs t.dirs.m)
+    =/  v  (vpath-at ?:(tr.i.dirs.m trash-dsk ~) dst.i.dirs.m)
+    ?~  v  (mig-bad (rap 3 'no folder for ' (pax-to-cord dst.i.dirs.m) ~))
+    ?:  (~(has by ivs.vault) dsk.u.v)  mig-next
+    =^  niv  cor  (rand 16 %iv)
+    =.  ivs.vault  (~(put by ivs.vault) dsk.u.v niv)
+    %+  dsend  [%mig %mkdir]
+    [%mkdirv (pax-to-cord (snip dsk.u.v)) ~[[(rear dsk.u.v) full.u.v]] niv]
+  ::  then files
+  ?^  todo.m
+    =/  it  i.todo.m
+    ?~  dst.it
+      ::  encrypted already; drop the original
+      =.  mig.vault  `m(todo t.todo.m, cur `[it 0 *vup])
+      (dsend [%mig %rm] [%rmv (pax-to-cord src.it) | |])
+    =^  up  cor  (new-vup |)
+    =.  mig.vault  `m(todo t.todo.m, cur `[it 0 up])
+    mig-read
+  ::  then the plain folders, now empty
+  ?^  rms.m
+    =.  mig.vault  `m(rms t.rms.m)
+    (dsend [%mig %rmdir] [%rmv (pax-to-cord i.rms.m) | |])
+  =.  mig.vault  `m(fin &)
+  =.  cor  give-state
+  vault-resync
+::
+++  mig-read
+  ^+  cor
+  =/  mu  mig.vault
+  ?~  mu  cor
+  ?~  cur.u.mu  mig-next
+  =/  [it=mitem off=@ud *]  u.cur.u.mu
+  (dsend [%mig %read] [%read (pax-to-cord src.it) off chunk])
+::  +mig-bad: an item failed; note it and go on
+::
+++  mig-bad
+  |=  msg=@t
+  ^+  cor
+  =/  mu  mig.vault
+  ?~  mu  cor
+  =/  m  u.mu
+  =.  mig.vault  `m(cur ~, bad +(bad.m), msg msg)
+  =.  cor  give-state
+  mig-next
+::
+++  mig-res
+  |=  [step=?(%walk %twalk %mkdir %head %read %write %rm %rmdir) body=*]
+  ^+  cor
+  =/  mu  mig.vault
+  ?~  mu  cor
+  =/  m  u.mu
+  ?+    step  mig-next
+      %walk   (mig-plan | body)
+      %twalk  (mig-plan & body)
+  ::
+      %read
+    ?~  cur.m  mig-next
+    =/  [it=mitem o=@ud up=vup]  u.cur.m
+    =+  ;;([size=@ud mime=@t mod=@ud off=@ud data=octs] body)
+    ?.  =(size size.it)
+      (mig-bad (rap 3 (pax-to-cord dst.it) ' changed while it was being encrypted' ~))
+    =/  v  (vpath-at ?:(tr.it trash-dsk ~) dst.it)
+    ?~  v  (mig-bad (rap 3 'no folder for ' (pax-to-cord dst.it) ~))
+    =/  last  =(size (add off p.data))
+    ?:  &(!last =(0 p.data))
+      (mig-bad (rap 3 (pax-to-cord dst.it) ' changed while it was being encrypted' ~))
+    =/  at  sto.up
+    =^  out  up  (vseal up data last)
+    =.  mig.vault  `m(cur `[it (add off p.data) up])
+    =/  tmp  (rap 3 '.sovnas-up-' (scot %uv (end [3 6] (sham src.it))) ~)
+    %+  dsend  [%mig %write]
+    :*  %wv  (pax-to-cord (snip dsk.u.v))  tmp  at  out
+        (stored-size:sc 16 size.it)  (vcands iv.u.v (rear dst.it) &)
+    ==
+  ::
+      %write
+    ?~  cur.m  mig-next
+    ?.  -:;;([? @ud] body)  mig-read
+    (dsend [%mig %rm] [%rmv (pax-to-cord src.it.u.cur.m) | |])
+  ::
+      %rm
+    =/  sz  ?~(cur.m 0 size.it.u.cur.m)
+    =.  mig.vault  `m(cur ~, done (add done.m sz))
+    =.  cor  give-state
+    ::  let the browser see the encrypted file where the plain one was
+    =?  cor  &(?=(^ cur.m) !tr.it.u.cur.m ?=(^ dst.it.u.cur.m))
+      (give-changed our.bowl [%host (parent dst.it.u.cur.m)])
+    mig-next
+  ==
+::
+++  mig-fail
+  |=  [step=?(%walk %twalk %mkdir %head %read %write %rm %rmdir) msg=@t]
+  ^+  cor
+  =/  mu  mig.vault
+  ?~  mu  cor
+  =/  m  u.mu
+  ?+    step  (mig-bad msg)
+      %twalk                                        ::  no trash yet
+    =.  mig.vault  `m(dirs (flop dirs.m), todo (flop todo.m))
+    =.  cor  give-state
+    mig-next
+  ::
+      %walk
+    =.  mig.vault  `m(fin &, msg msg, bad +(bad.m))
+    give-state
+  ::
+      %rmdir                                        ::  not empty; keep it
+    =.  mig.vault  `m(bad +(bad.m), msg (rap 3 'kept a folder that was not empty: ' msg ~))
+    mig-next
+  ==
+::
 ::  +|  public links
 ::
 ++  pub
@@ -1866,7 +2892,7 @@
       =('1' (~(gut by args) 'f' ''))
     ?:  is-file
       (serve-local rid target (last-name pax.target) dl rng)
-    (dsend [%html rid tok sub] [%ls (pax-to-cord pax.target)])
+    (host-ls [%html rid tok sub] pax.target)
   ==
 ::
 ++  pub-page

@@ -2,7 +2,7 @@
 """
 sovnasd -- host-disk daemon for the %sovnas Urbit drive.
 
-%sovnas works without this daemon: files can live inside the ship itself.
+%sovnas works without this daemon: files can exist inside the ship itself.
 Run sovnasd on the machine that hosts your ship to add a "Host disk"
 volume backed by a real directory, so large files don't have to live in
 the ship's memory.  Files on the host disk are still addressable over the
@@ -44,7 +44,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '1.1.0'
+VERSION = '1.2.0'
 log = logging.getLogger('sovnasd')
 
 # ------------------------------------------------------------------ nouns ---
@@ -187,6 +187,8 @@ def lst(n):
 # --------------------------------------------------------------- sandbox ---
 
 TRASH = '.sovnas-trash'
+DIRIV = '.sovnas-diriv'          # an encrypted folder's 16-byte name IV
+VAULT = '.sovnas-vault'          # the wrapped volume key, at the root
 
 
 def resolve(root, rel):
@@ -417,6 +419,244 @@ class Drive:
         out.append(rest)
         return out
 
+    # -- encrypted host disk (sovnasd 1.2) --
+    #
+    # When the ship encrypts its host disk, this daemon becomes a blind
+    # store: names and contents are ciphertext, and the ship translates
+    # every path itself (docs/encryption.md).  These requests take disk
+    # names as the ship computed them.  Where a name may be taken, the
+    # ship sends candidates [disk full] in order ('name', 'name (1)'...,
+    # encrypted) and we use the first free one, writing full into the
+    # disk.name sidecar when it isn't '' (long names).
+
+    @staticmethod
+    def _iv(d):
+        try:
+            with open(os.path.join(d, DIRIV), 'rb') as f:
+                b = f.read(17)
+        except OSError:
+            return 0
+        return (0, int.from_bytes(b, 'little')) if len(b) == 16 else 0
+
+    @staticmethod
+    def _side(full):
+        try:
+            with open(full + '.name', 'rb') as f:
+                return f.read(4096).decode('ascii', 'replace').strip()
+        except OSError:
+            return ''
+
+    def _vents(self, d, names, pre=''):
+        present = set(names)
+        out = []
+        for name in names:
+            if hidden(name):
+                continue
+            if name.startswith('sl-') and name.endswith('.name') and name[:-5] in present:
+                continue
+            fp = os.path.join(d, name)
+            try:
+                st = os.stat(fp)
+            except OSError:
+                continue
+            isdir = os.path.isdir(fp)
+            full = self._side(fp) if name.startswith('sl-') else ''
+            out.append(T(cord(pre + name), cord(full), YES if isdir else NO,
+                         0 if isdir else st.st_size, int(st.st_mtime),
+                         self._iv(fp) if isdir else 0))
+        return out
+
+    def vault(self):
+        """[vault=(unit octs) root-iv=(unit @) trash-iv=(unit @)]"""
+        try:
+            with open(os.path.join(self.root, VAULT), 'rb') as f:
+                v = (0, octs(f.read(1 << 16)))
+        except OSError:
+            v = 0
+        return T(v, self._iv(self.root), self._iv(os.path.join(self.root, TRASH)))
+
+    def put_vault(self, data):
+        tmp = os.path.join(self.root, VAULT + '.tmp')
+        with open(tmp, 'wb') as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, os.path.join(self.root, VAULT))
+        return 0
+
+    def setiv(self, p, iv):
+        """Give a folder an IV unless it has one; the root and the trash
+        are made if need be.  Returns the folder's IV."""
+        full = resolve(self.root, p)
+        if full == os.path.join(os.path.realpath(self.root), TRASH):
+            os.makedirs(full, exist_ok=True)
+        if not os.path.isdir(full):
+            raise FileNotFoundError('not a folder')
+        have = self._iv(full)
+        if have:
+            return have[1]
+        with open(os.path.join(full, DIRIV), 'xb') as f:
+            f.write(iv.to_bytes(16, 'little'))
+        return iv
+
+    def lsv(self, p):
+        """[iv=(unit @) (list [name full dir size mod iv=(unit @)])]"""
+        full = resolve(self.root, p)
+        if not os.path.isdir(full):
+            raise NotADirectoryError('not a folder')
+        return T(self._iv(full), L(self._vents(full, sorted(os.listdir(full)))))
+
+    def walkv(self, p, dirs_only):
+        """Like lsv, for everything under p, parents first; names are
+        disk paths relative to p, 'a/b/c'."""
+        base = resolve(self.root, p)
+        if not os.path.lexists(base):
+            raise FileNotFoundError('not found')
+        if not os.path.isdir(base):
+            # a lone file comes back as itself, named ''
+            e = self._vents(os.path.dirname(base), [os.path.basename(base)])
+            return T(0, L([(cord(''), e[0][1])] if e else []))
+        out = []
+        for dirpath, dirs, files in os.walk(base):
+            dirs[:] = sorted(d for d in dirs if not hidden(d))
+            rel = os.path.relpath(dirpath, base)
+            pre = '' if rel == '.' else rel.replace(os.sep, '/') + '/'
+            names = sorted(dirs) if dirs_only else sorted(dirs + files)
+            out.extend(self._vents(dirpath, names, pre))
+        return T(self._iv(base), L(out))
+
+    def _cands(self, d, cands):
+        out = []
+        for c in lst(cands):
+            disk, full = uncord(c[0]), uncord(c[1])
+            if not disk or '/' in disk or disk in ('.', '..') or hidden(disk):
+                raise PermissionError('bad name')
+            out.append((os.path.join(d, disk), full))
+        if not out:
+            raise ValueError('no names given')
+        return out
+
+    @staticmethod
+    def _sidecar(path, full):
+        if full:
+            with open(path + '.name', 'w', encoding='ascii') as f:
+                f.write(full)
+
+    def mkdirv(self, p, cands, iv):
+        d = resolve(self.root, p)
+        if not os.path.isdir(d):
+            raise FileNotFoundError('parent folder not found')
+        for i, (path, full) in enumerate(self._cands(d, cands)):
+            try:
+                os.mkdir(path)
+            except FileExistsError:
+                continue
+            with open(os.path.join(path, DIRIV), 'xb') as f:
+                f.write(iv.to_bytes(16, 'little'))
+            self._sidecar(path, full)
+            return i
+        raise FileExistsError('already exists')
+
+    @staticmethod
+    def _place(src, dst):
+        """Rename src to dst, never replacing anything."""
+        if os.path.isdir(src):
+            if os.path.lexists(dst):
+                raise FileExistsError(dst)
+            os.rename(src, dst)
+            return
+        try:
+            os.link(src, dst)
+        except FileExistsError:
+            raise
+        except OSError:
+            if os.path.lexists(dst):          # no hard links here
+                raise FileExistsError(dst)
+            os.rename(src, dst)
+            return
+        os.unlink(src)
+
+    def wv(self, p, tmp, off, data, total, cands):
+        """%write for an encrypted file: [done=? index=@ud]"""
+        d = resolve(self.root, p)
+        if not os.path.isdir(d):
+            raise FileNotFoundError('folder not found')
+        if '/' in tmp or not tmp.startswith('.sovnas-up-'):
+            raise PermissionError('bad temp name')
+        names = self._cands(d, cands)
+        tpath = os.path.join(d, tmp)
+        if off > 0 and not os.path.exists(tpath):
+            raise ValueError('upload not started')
+        with open(tpath, 'r+b' if off > 0 else 'wb') as f:
+            f.seek(off)
+            f.write(data)
+            size = f.seek(0, 2)
+        if off + len(data) < total:
+            return T(NO, 0)
+        if size != total:
+            os.remove(tpath)
+            raise ValueError('upload incomplete')
+        os.chmod(tpath, 0o644)
+        for i, (path, full) in enumerate(names):
+            try:
+                self._place(tpath, path)
+            except FileExistsError:
+                continue
+            self._sidecar(path, full)
+            return T(YES, i)
+        os.remove(tpath)
+        raise FileExistsError('already exists')
+
+    def mvv(self, a, side, p, cands):
+        fa = resolve(self.root, a)
+        d = resolve(self.root, p)
+        if fa == os.path.realpath(self.root):
+            raise PermissionError('cannot move the root')
+        if not os.path.lexists(fa):
+            raise FileNotFoundError('not found')
+        if not os.path.isdir(d):
+            raise FileNotFoundError('destination folder not found')
+        if (d + os.sep).startswith(fa + os.sep):
+            raise PermissionError('cannot move a folder into itself')
+        for i, (path, full) in enumerate(self._cands(d, cands)):
+            try:
+                self._place(fa, path)
+            except FileExistsError:
+                continue
+            if side == YES:
+                try:
+                    os.remove(fa + '.name')
+                except OSError:
+                    pass
+            self._sidecar(path, full)
+            return i
+        raise FileExistsError('destination already exists')
+
+    def rmv(self, p, side, deep):
+        """Delete for good (encrypted trash, migrated originals).  A
+        folder goes only if it's empty, unless deep."""
+        full = resolve(self.root, p)
+        if full == os.path.realpath(self.root):
+            raise PermissionError('cannot delete the root')
+        if not os.path.lexists(full):
+            raise FileNotFoundError('not found')
+        if os.path.isdir(full) and not os.path.islink(full):
+            if deep:
+                shutil.rmtree(full)
+            else:
+                for n in os.listdir(full):
+                    if hidden(n) and os.path.isfile(os.path.join(full, n)):
+                        os.remove(os.path.join(full, n))
+                os.rmdir(full)
+        else:
+            os.remove(full)
+        if side == YES:
+            try:
+                os.remove(full + '.name')
+            except OSError:
+                pass
+        return 0
+
     def df(self):
         u = shutil.disk_usage(self.root)
         return T(u.free, u.total)
@@ -545,6 +785,31 @@ class ShipLink(threading.Thread):
                 body = d.find(uncord(p), uncord(q))
             elif tag == 'df':
                 body = d.df()
+            # sovnasd 1.2: encrypted host disk
+            elif tag == 'vault':
+                body = d.vault()
+            elif tag == 'put-vault':
+                body = d.put_vault(unocts(args))
+            elif tag == 'setiv':
+                p, iv = args
+                body = d.setiv(uncord(p), iv)
+            elif tag == 'lsv':
+                body = d.lsv(uncord(args))
+            elif tag == 'walkv':
+                p, dirs = args
+                body = d.walkv(uncord(p), dirs == YES)
+            elif tag == 'mkdirv':
+                p, (cands, iv) = args
+                body = d.mkdirv(uncord(p), cands, iv)
+            elif tag == 'wv':
+                p, (tmp, (off, (data, (total, cands)))) = args
+                body = d.wv(uncord(p), uncord(tmp), off, unocts(data), total, cands)
+            elif tag == 'mvv':
+                a, (side, (p, cands)) = args
+                body = d.mvv(uncord(a), side, uncord(p), cands)
+            elif tag == 'rmv':
+                p, (side, deep) = args
+                body = d.rmv(uncord(p), side, deep == YES)
             else:
                 raise ValueError(f'unknown request {tag}')
             self.send('sovnas', T(cord('res'), rid, YES, body))
@@ -711,6 +976,8 @@ def make_handler(registry):
             tok = self.headers.get('x-sovnas-token') or (q.get('t') or [''])[0]
             if ln is None or not ln.token or not hmac_eq(tok, ln.token):
                 return None, parts[2], q
+            if os.path.exists(os.path.join(ln.drive.root, VAULT)):
+                return None, parts[2], q          # encrypted: only through the ship
             return ln, parts[2], q
 
         def deny(self, code=403, msg='forbidden'):

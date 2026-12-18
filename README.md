@@ -12,6 +12,7 @@ That's the whole setup. Open the **SovNAS** tile in Landscape, or go to `/apps/s
 
 - **My Drive (in-ship storage).** Files live inside your ship, so this works on any ship (hosted, NativePlanet, laptop) with no setup. Compressible files are gzipped in your browser before upload and served back transparently. Identical files are stored once.
 - **Host disk (optional).** Run the small `sovnasd` daemon next to your ship and get a second volume backed by a real folder on that machine. Use it for big files and large libraries.
+- **Encrypted host disk (optional).** Turn on encryption in Settings and your ship encrypts names and contents before anything reaches the daemon, so the folder, its backups and a pulled drive only hold ciphertext. Only your ship holds the key; a recovery key (shown once) gets you back in after a factory reset, and `sovnas-recover.py` decrypts the folder without a ship. See [docs/encryption.md](docs/encryption.md).
 - **You choose where files go.** In Settings, pick My Drive or Host disk as the default: SovNAS opens there, and the New button uploads there. Files bigger than a size you set (64 MB by default), or bigger than My Drive's per-file limit, go to the same folder on the host disk automatically when it's connected. Right-click anything and choose **Move to Host disk** or **Move to My Drive** to move files or whole folders between the two. The ship does the copying in the background, deletes the original only once everything has been copied, and shares move with the files.
 - **Sharing.** Share any file or folder, on either volume, with any ship as a viewer or an editor. It shows up under *Shared with me* on their SovNAS, and they can browse, preview, stream, download, and (as editors) upload, rename, move and delete. Their ship fetches everything from yours over Urbit's network. Nothing needs to share a machine, a LAN, or a domain.
 - **Public links.** Turn on "Anyone with the link" to give a plain web link to a file or folder to someone without Urbit.
@@ -40,6 +41,7 @@ Pieces:
 | `desk/sur/sovnas.hoon`, `desk/lib/sovnas.hoon` | Types and helpers |
 | `desk/mar/sovnas/peer.hoon` | The `%sovnas-peer` mark for ship-to-ship messages |
 | `desk/daemon/sovnasd.py` | The host-disk daemon. It ships inside the desk, so `|mount %sovnas` puts it on your host |
+| `desk/lib/sovcrypt.hoon`, `ui/src/crypto/`, `desk/daemon/sovnas-recover.py` | Encryption formats (`docs/encryption.md`): the Hoon library the agent uses for the encrypted host disk, its TypeScript twin (for browser crypto later), and the offline recovery tool |
 | `desk/web/` | The built UI, served from Clay |
 | `ui/` | UI source (React, TypeScript, Tailwind) |
 | `dev/` | Tools for developing against local fake ships |
@@ -100,6 +102,8 @@ cd dev                            # put an urbit binary here as ./urbit (gitigno
 python3 shipctl.py ships/zod eval '(add 2 2)'        # run Hoon on the ship
 python3 api.py zod ls ship /                         # talk to the HTTP API
 ./test-ship.sh; ./test-cross.sh; ./test-host.sh; ./test-misc.sh; ./test-xfer.sh   # end-to-end suites
+./test-crypto.sh                  # Hoon, TypeScript and Python crypto checked against each other
+./test-vault.sh [bud]             # the encrypted host disk end to end (wipes ~zod's %sovnas state)
 ```
 
 For the UI, `cd ui && npm run dev` proxies the API to `localhost:8081`.

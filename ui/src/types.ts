@@ -53,6 +53,19 @@ export interface HostInfo {
   token: string;
 }
 
+/** Encryption of the host disk (docs/encryption.md). */
+export interface VaultInfo {
+  on: boolean;          // the host disk is encrypted
+  locked: boolean;      // ... and needs the recovery key
+  problem: string;      // something else is wrong, or ''
+  ok: boolean;          // the daemon is new enough (1.2+)
+  setup: boolean;       // a recovery key was shown and not yet confirmed
+  mig: null | { done: number; total: number; left: number; bad: number; msg: string; fin: boolean };
+}
+
+/** Listed for items on an encrypted host disk that aren't encrypted yet. */
+export const UNENCRYPTED = 'application/x-sovnas-unencrypted';
+
 export interface DriveState {
   our: string;
   version: string;
@@ -67,6 +80,7 @@ export interface DriveState {
   peers: Record<string, boolean>;
   trash: Trashed[];
   jobs: Job[];
+  vault: VaultInfo;
 }
 
 /** A background move between My Drive and the host disk. */

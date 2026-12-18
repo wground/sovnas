@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getState, our, search, subscribe } from './api';
 import {
-  IconDisk, IconFolderPlus, IconOutbox, IconPeople, IconPlus, IconSearch, IconSettings, IconShip,
+  IconDisk, IconFolderPlus, IconLock, IconOutbox, IconPeople, IconPlus, IconSearch, IconSettings, IconShip,
   IconTrash, IconUpload, IconX,
 } from './icons';
 import { DriveState, Loc, SearchHit, View, Vol } from './types';
@@ -239,6 +239,7 @@ function App() {
           <button className={nav(drive?.ship === our && drive.vol === 'host')}
             onClick={() => state.host.live ? go({ kind: 'drive', loc: { ship: our, vol: 'host', path: '/' } }) : setHostHelp(true)}>
             <IconDisk /> <span className="flex-1 text-left">Host disk</span>
+            {state.vault?.on && <span title={state.vault.locked ? 'Encrypted, locked' : 'Encrypted'}><IconLock className={`w-3.5 h-3.5 ${state.vault.locked ? 'text-amber-600' : 'text-neutral-400'}`} /></span>}
             <span className={`h-2 w-2 rounded-full ${state.host.live ? 'bg-emerald-500' : 'bg-neutral-300 dark:bg-neutral-600'}`} title={state.host.live ? 'Connected' : 'Not connected'} />
           </button>
           <button className={nav(view.kind === 'shared' || (!!drive && drive.ship !== our))} onClick={() => go({ kind: 'shared' })}>

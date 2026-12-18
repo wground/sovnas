@@ -1,6 +1,13 @@
 # SovNAS encryption: design (draft)
 
-Status: proposal, nothing implemented yet. Decisions taken so far:
+Status: phases 1 and 2 are implemented (SovNAS 1.2, sovnasd 1.2).
+
+- Phase 1, the crypto core: `desk/lib/sovcrypt.hoon`, `ui/src/crypto/sovcrypt.ts` and `desk/daemon/sovnas-recover.py`,
+  cross-checked by `dev/test-crypto.sh`.
+- Phase 2, the encrypted host disk: the agent encrypts and decrypts everything itself, and sovnasd 1.2 is a blind store.
+  `dev/test-vault.sh` tests it end to end.
+
+Decisions:
 
 | Question | Decision |
 |---|---|
@@ -49,7 +56,7 @@ recovery key RK (shown once) ─┐
 ship key (Jael, life L) ──kdf─┴─ wrap ──▶ volume key VK   (random, 256-bit, in agent state)
                                              │
                      ┌───────────kdf─────────┼────────────────────┐
-                 K_name (AES-256-SIV)    K_wrap                share keys (per share)
+                 K_name (SIV)            K_wrap                share keys (per share)
                      │                       │
            encrypted names           per-file key FK (random per file *version*)
                                              │
@@ -58,68 +65,176 @@ ship key (Jael, life L) ──kdf─┴─ wrap ──▶ volume key VK   (rando
 
 - **VK** is generated from `eny` when encryption is turned on and lives in agent state. It never leaves the ship.
 - **`<root>/.sovnas-vault`** (on the host disk) holds VK wrapped twice: under RK, and under a key derived from the
-  ship's Jael private key for the current life. A key-check value tells a wrong key from a corrupt vault.
+  ship's Jael private key for the current life. Each wrapped copy is authenticated, so a wrong key is refused.
   - Agent state wiped, ship keys unchanged (a reinstall): VK is unwrapped from the vault automatically.
-  - Keys rotated (`life` went up): on load the agent rewraps VK under the new life (if Jael still holds the
-    old life's key; otherwise it asks for the recovery key).
+  - Keys rotated (`life` went up): the agent still holds VK, so it adds a slot for the new life the next time the
+    daemon connects.
   - Factory reset (breach): the recovery key is the only way back.
 - **RK** is 256 random bits, shown once as word groups. To finish setup you have to type the last group back.
   It can be regenerated later, which rewraps VK and leaves the files untouched.
-- **FK**: every file version gets a fresh random key, stored in the file's header wrapped under VK (AES-SIV key
-  wrap, deterministic AEAD as in RFC 5297). Per-file keys are what make sharing cheap (see below).
+- **FK**: every file version gets a fresh random key, stored in the file's header wrapped under VK (SIV key wrap,
+  see below). Per-file keys are what make sharing cheap (see below).
 
-All of these primitives are jetted in Vere 4.6 (`chacha:crypto` incl. `xchacha`, `blake3` with `keyed`/`kdf`,
-`siva`/`sivc`, Ed25519 `sign`/`veri`, `shar`). Browsers get the same primitives from the audited `@noble/ciphers`,
-`@noble/hashes` and `@noble/curves` libraries, since WebCrypto has no XChaCha20 or BLAKE3.
+Only two primitives are used for data, **XChaCha20** and **BLAKE3**, both jetted in Vere 4.6 (`chacha:crypto`
+incl. `xchacha`, `blake3:blake:crypto` with `keyed`/`kdf`). Handshakes add Ed25519 (`sign-octs`/`veri-octs`) and
+ECDH (`shar:ed`). Browsers get the same primitives from the audited `@noble/ciphers`, `@noble/hashes` and
+`@noble/curves` libraries, since WebCrypto has no XChaCha20 or BLAKE3. All of these were checked byte for byte
+between Hoon and noble on Vere 4.6 (including `shar:ed` = noble X25519 after the Edwards→Montgomery conversion).
 
-## On-disk format
+AES-SIV (RFC 5297) was the first idea for names and key wrap, but noble has no RFC 5297 AES-SIV (its `siv` is
+AES-GCM-SIV). Instead, names and wrapped keys use the generic SIV construction (Rogaway–Shrimpton) built from the
+same two primitives, so every implementation, including the pure-Python recovery tool, needs only XChaCha20 and
+BLAKE3.
 
-**Files**: a header, then fixed-size blocks.
+## Formats, v1 (normative)
+
+Byte strings are written in order. `‖` is concatenation, `LE64(n)`/`LE32(n)` are little-endian integers, and
+`[b]` is a single byte. In Hoon a byte string is an `octs`, byte 0 being the low byte of `q`.
+
+**Primitives**
 
 ```
-header   magic "SVNF" | version | log2(block) | flags | nonce (24 B) | wrap(VK, FK) (48 B)
-block i  XChaCha20(FK_enc, nonce, counter = i·B/64) of plaintext block i   (≤ 64 KiB)
-         ‖ tag_i = BLAKE3-keyed(FK_mac, nonce ‖ u64 i ‖ last? ‖ ciphertext)[0..32]
+KDF(purpose, keymat)  = BLAKE3 derive_key, context "sovnas 2026-11-28 " ‖ purpose, 32-byte output
+MAC(key, msg)         = BLAKE3 keyed hash, 32-byte output
+H(n, msg)             = BLAKE3 hash, n-byte output
+XC(key, nonce24, msg) = XChaCha20 (HChaCha20 subkey from nonce[0..16], ChaCha20 with nonce[16..24], counter 0)
 ```
 
-- Encrypt-then-MAC with independent subkeys (`FK_enc`, `FK_mac` = BLAKE3 kdf of FK). The block index stops
-  blocks being reordered, the last-block flag stops truncation, and the nonce ties every block to its file.
+**SIV** (deterministic authenticated encryption, for names and key wrap). For a 32-byte key `K`:
+
+```
+Km = KDF("siv mac", K)    Ke = KDF("siv enc", K)
+seal(K, ad, m) = T ‖ XC(Ke, T[0..24], m)        where T = MAC(Km, LE64(len ad) ‖ ad ‖ m)
+open(K, ad, T ‖ c): m = XC(Ke, T[0..24], c); accept only if T = MAC(Km, LE64(len ad) ‖ ad ‖ m)
+```
+
+**Keys**
+
+```
+K_name = KDF("names", VK)          K_wrap = KDF("file keys", VK)
+FK_enc = KDF("block enc", FK)      FK_mac = KDF("block mac", FK)
+KEK_rk = KDF("recovery", RK)       KEK_ship = KDF("ship key", <Jael ring atom, as its bytes>)
+```
+
+**File**: an 88-byte header, then blocks of `B = 2^lb` plaintext bytes (`lb` = 16 in production; 6 to 24 allowed).
+
+```
+pre    = "SVNF" ‖ [1] ‖ [lb] ‖ [flags] ‖ [0] ‖ N              (24 bytes; N = 16-byte random file nonce)
+header = pre ‖ seal(K_wrap, pre, FK)                        (24 + 64 = 88 bytes)
+block i, for i = 0 .. n-1:
+  C_i   = XC(FK_enc, N ‖ LE64(i), P_i)
+  tag_i = MAC(FK_mac, LE64(i) ‖ [last ? 1 : 0] ‖ C_i)
+  stored C_i ‖ tag_i
+```
+
+- `flags` bit 0 (`gz`): the plaintext is a gzip stream of the real file. In-ship files stored gzipped keep that
+  form when they move to the host disk, since the ship can't gunzip. Readers gunzip after decrypting (browsers via
+  `content-encoding: gzip`; the recovery tool by itself). Every other bit must be 0. `pre` is bound into the
+  header's SIV, so flags can't be changed.
+- `n = ceil(L / B)`, but at least 1: an empty file is one empty last block, so cutting a file down to its header
+  is detected. Every block but the last holds exactly `B` bytes, and the last holds 1 to `B` (0 only when `L = 0`).
+- Stored size is `88 + L + 32·n`, so the plaintext size can be read off the stored size, and a stored size that
+  isn't `88 + L + 32·n` for any `L` is invalid. Block *i* starts at `88 + i·(B + 32)`.
+- Encrypt-then-MAC with independent subkeys. The block index stops blocks being reordered, the last-block flag
+  stops truncation, the header's SIV binds `lb` and `N` to FK, and FK is fresh for every file version.
 - Random access: block *i* starts at `header + i·(B + 32)`, so range requests (video seeking) read only the
   blocks they cover. Overhead is about 0.05%.
 - The same format is used **everywhere** (at rest, ship to browser, ship to ship), so in most cases bytes go from
   disk to the browser that decrypts them without being re-encrypted.
 
-**Names**: each path component is `base32(AES-SIV(K_name, ad = dir IV, name))`.
+**Names**: each path component (UTF-8) is stored as `b32(seal(K_name, D, name))`, where `D` is the folder's IV.
 
-- Each folder has a `.sovnas-diriv` (16 random bytes), as in gocryptfs. The same name in two folders encrypts
-  differently, and renaming a folder only re-encrypts that folder's own name, never its contents.
-- Names whose ciphertext exceeds 255 bytes (plaintext over ~140 bytes) are stored as `sn-<hash>`, with the
-  encrypted full name in a sidecar `sn-<hash>.name`.
+- `b32` is RFC 4648 base32 in **lowercase**, without padding (safe on case-insensitive filesystems such as
+  macOS's). The output alphabet never contains `.` or `-`, so it can't collide with `.sovnas-*` files or long
+  names.
+- Each folder has a `.sovnas-diriv` holding its 16 random bytes `D`, as in gocryptfs. The same name in two folders
+  encrypts differently, and renaming a folder only re-encrypts that folder's own name, never its contents.
+- An encoded name over 200 characters (plaintext names over about 93 bytes) is stored as
+  `sl-` ‖ `b32(H(20, encoded name))`, with the full encoded name in a sidecar file of that name plus `.name`.
 - Still visible on disk: how many files and folders there are, the tree shape, exact sizes and mtimes. Size
   padding could be added later if that matters.
+- Not protected: someone with **write** access to the folder can swap whole files between names, roll a file back
+  to an older version, or delete things. Each file is authenticated on its own, but the tree as a whole isn't
+  (the same holds for gocryptfs and rclone crypt).
+
+**Vault** (`<root>/.sovnas-vault`):
+
+```
+pre    = "SVNV" ‖ [1] ‖ [0 0 0] ‖ vault id (16 random bytes)  (24 bytes)
+vault  = pre ‖ [slot count] ‖ slot…
+slot   = [kind] ‖ LE32(life) ‖ seal(KEK, pre ‖ [kind] ‖ LE32(life), VK)   (5 + 64 bytes)
+kind   1 = recovery key (life 0, KEK_rk)    2 = ship key (life = Jael life, KEK_ship)
+```
+
+**Recovery key**: `RK ‖ H(2, RK)` (34 bytes) in uppercase base32 (55 characters), shown in groups of five joined by
+`-`. When reading it back, case, spaces and dashes are ignored and the two check bytes catch typos.
 
 ## sovnasd becomes a blind store (sovnasd 1.2)
 
-- It reads and writes opaque names and bytes, as today; the ship does all the translating.
-- Its `find` can't match encrypted names, so search walks (`%walk`) and decrypts names in the ship.
-- `%wgz` (gunzip on write) can't apply to ciphertext. Uploads bound for an encrypted host disk aren't gzipped.
-- LAN direct transfers (`:8090`) serve and accept raw ciphertext ranges, gated as today. They come back once
-  browsers can decrypt (phase 3).
+The ship translates every path. Each part of a plaintext path is sealed with the IV of the folder it's in. The agent
+caches every folder's IV by disk path: it reloads them with one `%walkv` each time the daemon connects, and keeps the
+cache current as it makes, moves and deletes folders. The daemon only gets disk names, and it adds these requests:
+
+| Request | What it does |
+|---|---|
+| `%vault` | `.sovnas-vault`'s bytes, and the root's and the trash's IVs |
+| `%put-vault` | writes `.sovnas-vault` atomically |
+| `%setiv` | gives a folder (the root, `.sovnas-trash`) an IV unless it already has one; returns the IV in use |
+| `%lsv`, `%walkv` | list a folder, or everything under one: disk names, long-name sidecars folded in, each folder's IV |
+| `%mkdirv` | makes a folder with a given IV at the first free name of a list of candidates |
+| `%wv` | `%write` that ends by moving the file to the first free candidate name, never over anything |
+| `%mvv` | moves to the first free candidate (rename, move, and delete-to-trash) |
+| `%rmv` | deletes for good (encrypted originals of migrated files; empty plain folders) |
+
+- Name clashes are decided by the ship, in plaintext: it sends `name`, `name (1)`, `name (2)`… already encrypted, and
+  the daemon uses the first that's free. Long names come with their sidecar text.
+- Search can't run in the daemon, so the ship walks the tree (`%walkv`) and matches decrypted names.
+- Reads are block aligned. The ship reads the 88-byte header first to get the file key, then about 4 MiB of whole
+  blocks per request (window of 3), checks and decrypts each block, and streams plaintext. A bad tag ends the stream.
+- Uploads: the browser sends plaintext (never gzipped) to the ship, which keeps a fresh file key per upload, holds back
+  partial blocks between chunks and writes ciphertext with `%wv`.
+- LAN direct transfers are off: the ship advertises no port, and the daemon refuses direct requests for a folder that
+  has a `.sovnas-vault`. They come back once browsers can decrypt (phase 3).
 - The ship refuses to turn on encryption with a daemon older than 1.2.
 
-## Owner flows
+## Owner flows (as built)
 
-- **Turning it on** (Settings → *Encrypt host disk*): generate VK, show and confirm the recovery key, write the
-  vault, then start a background job (like today's moves). For each plaintext file the job reads it, encrypts it,
-  writes it under its encrypted name, checks the result, then deletes the original. The job is resumable and
-  shows progress. Deleting originals **permanently** is the point, and needs a warning that SSDs and journaling
-  filesystems may keep old blocks around. The existing `.sovnas-trash` is encrypted the same way.
-- **Reading**: in phase 2 the ship decrypts blocks (jetted) and streams plaintext to its own browser. In phase 3
-  the browser decrypts instead, so the ship and daemon only move ciphertext, and the LAN fast path returns.
-- **Uploading**: in phase 2 the browser sends plaintext to the ship, which encrypts it. Plaintext lands in the
-  host ship's event log, which is still inside the ship. In phase 3 the ship hands the browser a fresh FK, the
-  browser encrypts, and only ciphertext enters the event log.
-- **Moving** between My Drive and the host disk: the ship encrypts or decrypts on the way.
+- **Turning it on** (Settings → Host disk → *Encrypt host disk…*): the dialog explains what happens, the ship
+  generates VK and RK from `eny` and shows the recovery key once (copy, or download as text), and the owner types its
+  last five characters back. Only then does the ship write the vault (a recovery slot and a slot for this ship's
+  current Jael key) and the root's and trash's IVs, and start an encryption pass.
+- **The encryption pass** encrypts every plain file into its encrypted place (folders first, then files, then removes
+  the emptied plain folders), deleting each original once its encrypted copy is written. Plaintext in
+  `.sovnas-trash` is encrypted too, with the trash's own IV, so the recovery tool's `--include-trash` gets it back. The
+  pass plans from the disk itself, so it can start over at any time: it does after a daemon disconnect, anything
+  already encrypted is left alone, and a file that was encrypted just before a crash only has its original deleted.
+  Other host-disk requests are refused until it finishes (listing still works). The UI shows progress and any items
+  that failed. Deleting originals can't be made unrecoverable on SSDs; the dialog says so.
+- **Files added outside SovNAS** show up in listings marked *not encrypted*, with an *Encrypt now* button that runs
+  the same pass. They can't be opened until then.
+- **Reinstall** (agent state wiped): on connecting, the ship opens the vault with its own Jael key and carries on.
+- **New keys** (`|rekey`): the next time the daemon connects, the ship adds a slot for the new life (it still holds
+  VK).
+- **Locked** (factory reset, or another ship's disk): no slot opens, so the host disk is locked and the UI asks for the
+  recovery key. Unlocking also writes a slot for this ship's current key.
+- **New recovery key**: same show-and-confirm dialog. Only the recovery slot is replaced; the old key stops working.
+- **The vault follows the folder.** If the daemon is pointed at another folder that has no vault, it's simply a plain
+  host disk (the ship keeps the key for when the encrypted folder comes back). If the vault file vanishes from the same
+  folder, the ship says so and offers to write it again from its copy, or to treat the folder as unencrypted.
+- **Moving** between My Drive and the host disk decrypts or encrypts on the way. Gzipped in-ship files stay gzipped
+  (header flag `gz`).
+- **Sharing** works as before: the host ship decrypts for peers, and peers' uploads are encrypted on arrival. (Phase 4
+  makes this end to end.)
+- **Public links** to encrypted files are served decrypted by the ship, as before (phase 5 moves the key into the
+  link's fragment).
+- Not yet: turning encryption back off (decrypting everything), and browsing the encrypted host-disk trash from the UI.
+
+## Owner flows (design, for later phases)
+
+- **Reading**: in phase 3 the browser decrypts instead, so the ship and daemon only move ciphertext, and the LAN fast
+  path returns.
+- **Uploading**: in phase 3 the ship hands the browser a fresh FK, the browser encrypts, and only ciphertext enters
+  the event log. (In phase 2, plaintext uploads land in the host ship's event log, which is still inside the ship.)
 - **Public links**: the key goes in the URL fragment (`…/pub/<token>#k=…`). Browsers never send the fragment to
   the server, so the host serves ciphertext and the visitor's browser decrypts. Anyone with the full link can
   read the file, exactly as today.
@@ -155,7 +270,7 @@ lists them with fingerprints and can revoke them.
 **Content.**
 
 - **Host-disk files**: the host sends the at-rest blocks straight from disk, plus FK wrapped to each accepted
-  device key (ECDH from the share key to the device key → kdf → AES-SIV wrap). The host ship does no per-byte
+  device key (ECDH from the share key to the device key → KDF → SIV wrap). The host ship does no per-byte
   crypto at all.
 - **My Drive files**: the host encrypts on the fly with a fresh FK, in the same format.
 - **Listings and paths**: listings go back encrypted to the devices. Each entry carries an opaque handle
@@ -198,6 +313,7 @@ Each phase can ship on its own. After phase 2 the storage folder is already opaq
 ## Open questions
 
 - Public links through the URL fragment: is a link that carries its key acceptable?
-- Delete plaintext originals permanently during migration (with the SSD caveat), or keep them until the user
-  confirms?
+- ~~Delete plaintext originals permanently during migration, or keep them until the user confirms?~~ Decided:
+  each original is deleted as soon as its encrypted copy is written, with the SSD caveat shown before turning
+  encryption on.
 - Pad sizes to hide exact file lengths, or accept that sizes are visible?

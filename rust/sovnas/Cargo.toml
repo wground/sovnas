@@ -1,0 +1,22 @@
+[package]
+name = "sovnas"
+description = "SovNAS on your own computer: offline recovery, and a local app the ship can't change"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["app"]
+# Without it: only `sovnas recover`, a small static program for servers, with
+# nothing in it that needs a C compiler or the network.
+app = ["dep:getrandom", "dep:serde_json", "dep:sovhttp", "dep:ureq"]
+
+[dependencies]
+getrandom = { version = "0.4.4", optional = true }
+rustix = { version = "1.1.7", features = ["termios", "stdio"] }
+serde_json = { version = "1.0.157", optional = true }
+sovcrypt = { path = "../sovcrypt" }
+sovhttp = { path = "../sovhttp", optional = true }
+unicode-normalization = "0.1.26"
+ureq = { version = "3.6.1", default-features = false, features = ["rustls"], optional = true }
+zeroize = "1.9.2"

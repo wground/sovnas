@@ -33,7 +33,7 @@ if [ ! -d "$DESK" ]; then
   exit 1
 fi
 if [ ! -f "$HERE/desk/web/index.html" ]; then
-  echo "error: the UI isn't built. Run:  (cd ui && npm install && npm run build)" >&2
+  echo "error: the UI isn't built. Run:  dev/build-release.sh" >&2
   exit 1
 fi
 
@@ -59,7 +59,7 @@ Others can then install it with:
 
   |install ~$(basename "$PIER") %sovnas
 
-To add host-disk storage on this machine (optional):
+To add host-disk storage on this machine (optional; arm64 instead of x64 on ARM):
 
-  python3 $DESK/daemon/sovnasd.py --install
+  cp $DESK/daemon/sovnasd-linux-x64.bin /tmp/sovnasd && chmod +x /tmp/sovnasd && sudo /tmp/sovnasd --install
 EOF

@@ -1,9 +1,19 @@
 import Urbit from '@urbit/http-api';
-import { DriveState, Job, Listing, Loc, SearchHit, Vol } from './types';
+import { DriveState, Job, Listing, Loc, Sealing, SearchHit, Vol } from './types';
 
 const BASE = '/apps/sovnas/api';
 
 export const our: string = '~' + ((window as any).ship ?? 'zod');
+
+/** Set when this page comes from the `sovnas app` command, not from a ship. */
+export const localApp: { version: string; lan: boolean } | undefined = (window as any).sovnasApp;
+
+/** Ask Azimuth for a ship's networking key, by way of the local app. */
+export async function askAzimuth(ship: string): Promise<{ life: string; suite: string; auth: string }> {
+  const r = await fetch(`/azimuth/${ship}`);
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
 
 function q(params: Record<string, string | number | undefined | null>): string {
   const u = new URLSearchParams();
@@ -69,41 +79,8 @@ export function publicUrl(token: string): string {
   return `${location.origin}/apps/sovnas/pub/${token}`;
 }
 
-export function daemonScriptUrl(): string {
-  return `${location.origin}/apps/sovnas/daemon/sovnasd.py`;
-}
-
-// ---------------------------------------------------------------- direct ---
-// On a LAN, host-disk files can move straight between the browser and the
-// sovnasd daemon, skipping the ship (and its event log).  Only possible from
-// a plain-http page, since browsers block http requests from https pages.
-
-let directOk: Promise<boolean> | null = null;
-let directKey = '';
-
-export function directBase(state: DriveState): string {
-  return `http://${location.hostname}:${state.host.port}/${state.our}`;
-}
-
-export function checkDirect(state: DriveState): Promise<boolean> {
-  const key = `${state.host.live}:${state.host.port}:${state.host.token}`;
-  if (directOk && key === directKey) return directOk;
-  directKey = key;
-  if (!state.host.live || !state.host.port || location.protocol !== 'http:') {
-    directOk = Promise.resolve(false);
-    return directOk;
-  }
-  const ctl = new AbortController();
-  const t = setTimeout(() => ctl.abort(), 1500);
-  directOk = fetch(`${directBase(state)}/ping?t=${encodeURIComponent(state.host.token)}`, { signal: ctl.signal })
-    .then((r) => r.ok)
-    .catch(() => false)
-    .finally(() => clearTimeout(t));
-  return directOk;
-}
-
-export function directFileUrl(state: DriveState, path: string, download = false): string {
-  return `${directBase(state)}/f?${q({ p: path, t: state.host.token, dl: download ? 1 : undefined })}`;
+export function daemonUrl(file: string): string {
+  return `${location.origin}/apps/sovnas/daemon/${file}`;
 }
 
 // ----------------------------------------------------------------- live ---
@@ -113,6 +90,7 @@ let api: Urbit | null = null;
 export type Update =
   | { type: 'state'; state: DriveState }
   | { type: 'changed'; ship: string; vol: Vol; path: string }
+  | { type: 'seal'; seal: Sealing }
   | { type: 'job'; job: Job };
 
 /** Make a folder path exist (each missing level), on any volume. */
@@ -134,6 +112,11 @@ export function subscribe(onUpdate: (u: Update) => void, onReconnect: () => void
   if (!api) {
     api = new Urbit('', '', 'sovnas');
     api.ship = (window as any).ship ?? '';
+    // the library means to close its channel when the page goes away, but its
+    // handler loses `this` and throws, and the ship keeps the channel for hours
+    const a = api;
+    window.removeEventListener('beforeunload', a.delete);
+    window.addEventListener('pagehide', (e) => { if (!e.persisted) a.delete(); });
   }
   let id: number | null = null;
   let closed = false;

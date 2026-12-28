@@ -1,20 +1,21 @@
 import React, { useState } from 'react';
-import { daemonScriptUrl, op } from '../api';
+import { daemonUrl, op } from '../api';
 import { IconCopy } from '../icons';
 import { DriveState, Vol } from '../types';
-import { formatBytes } from '../util';
+import { copyText, formatBytes } from '../util';
 import { Btn, Modal, useToast } from './primitives';
-import { VaultSettings } from './Vault';
+import { DiskEncryption, KeysSettings } from './Keys';
 
 const MB = 1024 * 1024;
 
 export function HostSetup({ state }: { state: DriveState }) {
   const toast = useToast();
-  const copy = (t: string) => navigator.clipboard?.writeText(t).then(() => toast('Copied'), () => {});
+  const copy = async (t: string) => ((await copyText(t)) ? toast('Copied') : toast('Your browser wouldn’t copy it. Select it and copy it yourself.', false));
+  const [arm, setArm] = useState(false);
+  const file = `sovnasd-linux-${arm ? 'arm64' : 'x64'}.bin`;
   const steps = [
-    { label: 'In your ship’s dojo, put the app’s files on the host:', cmd: `|mount %${state.desk}` },
-    { label: 'On the machine that runs your ship, start the daemon (it finds your ship by itself):', cmd: `python3 <your-pier>/${state.desk}/daemon/sovnasd.py` },
-    { label: 'To keep it running across reboots:', cmd: `sudo python3 <your-pier>/${state.desk}/daemon/sovnasd.py --install` },
+    { label: 'On the machine that runs your ship, get the daemon from your ship:', cmd: `curl -fo sovnasd ${daemonUrl(file)}` },
+    { label: 'Check it against the published checksum (below), then install it. It finds your ship by itself and starts at boot:', cmd: 'sha256sum sovnasd && chmod +x sovnasd && sudo ./sovnasd --install' },
   ];
   return (
     <div className="space-y-3 text-sm">
@@ -35,8 +36,10 @@ export function HostSetup({ state }: { state: DriveState }) {
         ))}
       </ol>
       <p className="text-xs text-neutral-500">
-        No dojo access to the host? Download the daemon directly: <a className="text-brand hover:underline" href={daemonScriptUrl()}>sovnasd.py</a> (Python 3.8+, no dependencies).
-        Use <code>--root /path/{'{ship}'}</code> to choose where files are kept.
+        For 64-bit {arm ? 'ARM' : 'Intel and AMD'} Linux; <button className="text-brand hover:underline" onClick={() => setArm(!arm)}>show {arm ? 'Intel/AMD' : 'ARM'}</button>.
+        {' '}Checksums: <a className="text-brand hover:underline" href={daemonUrl('sha256.txt')} target="_blank" rel="noreferrer">sha256.txt</a>; compare them with the ones on GitHub, not only with your ship’s copy.
+        {' '}On a Mac, or if you’d rather not run a program someone else built, <a className="text-brand hover:underline" href="https://github.com/wground/sovnas#building-it-yourself" target="_blank" rel="noreferrer">build it yourself</a>.
+        {' '}Add <code>--root /path/{'{ship}'}</code> to choose where files are kept.
       </p>
     </div>
   );
@@ -93,6 +96,7 @@ export default function SettingsDialog({ state, onClose }: { state: DriveState; 
       <section className="mt-6 border-t border-neutral-100 pt-5 dark:border-neutral-800">
         <h3 className="mb-2 text-sm font-medium">In-ship storage</h3>
         <p className="mb-3 text-xs text-neutral-500">
+          My Drive isn’t encrypted on your ship’s own disk; use full-disk encryption on that machine if that matters to you.
           Files stored in-ship live in your ship’s memory (its loom), so they work anywhere your ship runs, with no setup.
           Using {formatBytes(state.used)} across {state.blobs} unique file{state.blobs === 1 ? '' : 's'}.
           Ships default to a 2 GB loom; start your ship with <code>--loom 32</code> (4 GB) or more before raising the limit much.
@@ -125,11 +129,13 @@ export default function SettingsDialog({ state, onClose }: { state: DriveState; 
             <dt className="text-neutral-500">Folder</dt><dd className="break-all font-mono text-xs">{h.root}</dd>
             <dt className="text-neutral-500">Free space</dt><dd>{formatBytes(h.free)} of {formatBytes(h.total)}</dd>
             <dt className="text-neutral-500">Daemon</dt><dd>sovnasd {h.ver}</dd>
-            <dt className="text-neutral-500">LAN transfers</dt><dd>{h.port ? `port ${h.port} (used automatically on http)` : state.vault.on ? 'off (encrypted)' : 'off'}</dd>
+            <dt className="text-neutral-500">LAN transfers</dt><dd>{h.port ? `port ${h.port} (used automatically on http)` : 'off'}</dd>
           </dl>
         ) : <HostSetup state={state} />}
-        {(h.live || state.vault.on) && <VaultSettings state={state} />}
+        {(h.live || state.vault.on) && <DiskEncryption state={state} />}
       </section>
+
+      <KeysSettings state={state} />
 
       <section className="mt-6 border-t border-neutral-100 pt-5 text-xs text-neutral-500 dark:border-neutral-800">
         SovNAS {state.version} on {state.our}{state.publisher ? `, published by ${state.publisher}` : ''}.

@@ -1,18 +1,22 @@
 import React, { useEffect, useState } from 'react';
 import { IconDownload, IconX, KindIcon } from '../icons';
 import { Entry } from '../types';
+import { closeUrl } from '../drive';
 import { formatBytes, kindOf } from '../util';
 import { Spinner } from './primitives';
 
 const TEXT_LIMIT = 2 * 1024 * 1024;
 
-export default function Preview({ entry, url, downloadUrl, remote, onClose }: {
+export default function Preview({ entry, open, download, note, onClose }: {
   entry: Entry;
-  url: string;
-  downloadUrl: string;
-  remote: boolean;
+  /** An address for the file; for encrypted ones this may have to read it all. */
+  open: (progress: (n: number) => void, signal: AbortSignal) => Promise<string>;
+  download: () => void;
+  note?: string;
   onClose: () => void;
 }) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [got, setGot] = useState(0);
   const kind = kindOf(entry);
   const [text, setText] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -24,7 +28,14 @@ export default function Preview({ entry, url, downloadUrl, remote, onClose }: {
   }, [onClose]);
 
   useEffect(() => {
-    if (kind !== 'text' && kind !== 'code') return;
+    const ctl = new AbortController();
+    let u: string | null = null;
+    open(setGot, ctl.signal).then((x) => { u = x; if (ctl.signal.aborted) closeUrl(x); else setUrl(x); }, (e) => { if (!ctl.signal.aborted) setErr(e?.message || String(e)); });
+    return () => { ctl.abort(); if (u) closeUrl(u); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!url || (kind !== 'text' && kind !== 'code')) return;
     if (entry.size && entry.size > TEXT_LIMIT) { setErr('This file is too large to preview. Download it instead.'); return; }
     const ctl = new AbortController();
     fetch(url, { credentials: 'include', signal: ctl.signal })
@@ -35,6 +46,7 @@ export default function Preview({ entry, url, downloadUrl, remote, onClose }: {
 
   let body: React.ReactNode;
   if (err) body = <p className="text-neutral-300">{err}</p>;
+  else if (!url) body = <div className="flex flex-col items-center gap-3 text-sm text-neutral-300"><Spinner className="w-8 h-8" />{got > 0 && entry.size > 0 && <span>Decrypting: {formatBytes(got)} of {formatBytes(entry.size)}</span>}</div>;
   else if (kind === 'image') body = <img src={url} alt={entry.name} className="max-h-full max-w-full object-contain shadow-2xl" />;
   else if (kind === 'video') body = <video src={url} controls autoPlay className="max-h-full max-w-full rounded-lg bg-black shadow-2xl" />;
   else if (kind === 'audio') body = (
@@ -56,11 +68,11 @@ export default function Preview({ entry, url, downloadUrl, remote, onClose }: {
         <KindIcon kind={kind} className="w-6 h-6" />
         <div className="min-w-0 flex-1">
           <div className="truncate font-medium">{entry.name}</div>
-          <div className="text-xs text-neutral-400">{entry.size ? formatBytes(entry.size) : ''}{entry.size && remote ? ' · ' : ''}{remote ? 'streamed over Urbit' : ''}</div>
+          <div className="text-xs text-neutral-400">{[entry.size ? formatBytes(entry.size) : '', note].filter(Boolean).join(' · ')}</div>
         </div>
-        <a href={downloadUrl} download={entry.name} className="flex items-center gap-2 rounded-full px-3 py-2 text-sm hover:bg-white/10">
+        <button onClick={download} className="flex items-center gap-2 rounded-full px-3 py-2 text-sm hover:bg-white/10">
           <IconDownload /> Download
-        </a>
+        </button>
       </div>
       <div className="flex min-h-0 flex-1 items-center justify-center p-4 pt-0" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
         <div className="flex h-full w-full items-center justify-center" onMouseDown={(e) => e.stopPropagation()}>{body}</div>

@@ -1,4 +1,8 @@
-export type Vol = 'ship' | 'host';
+import type { VOffer, VShare } from './crypto/session';
+import type { VFile } from './crypto/vault';
+
+/** 'share' is an encrypted share from another ship, at /<sid>/… */
+export type Vol = 'ship' | 'host' | 'share';
 export type Role = 'viewer' | 'editor';
 export type Perm = 'owner' | Role;
 
@@ -15,6 +19,8 @@ export interface Entry {
   size: number;
   mod: number; // unix ms
   mime: string;
+  /** On an encrypted disk: what it takes to open it. */
+  v?: VFile;
 }
 
 export interface Share {
@@ -53,18 +59,21 @@ export interface HostInfo {
   token: string;
 }
 
+/** The daemon, encrypting files that were already there. */
+export interface Sealing { done: number; total: number; left: number; bad: number; msg: string; fin: boolean }
+
 /** Encryption of the host disk (docs/encryption.md). */
 export interface VaultInfo {
   on: boolean;          // the host disk is encrypted
-  locked: boolean;      // ... and needs the recovery key
-  problem: string;      // something else is wrong, or ''
-  ok: boolean;          // the daemon is new enough (1.2+)
-  setup: boolean;       // a recovery key was shown and not yet confirmed
-  mig: null | { done: number; total: number; left: number; bad: number; msg: string; fin: boolean };
+  problem: string;      // why it can't be used, or ''
+  ok: boolean;          // the daemon is new enough (2.0+)
+  seal: Sealing | null;
 }
 
-/** Listed for items on an encrypted host disk that aren't encrypted yet. */
-export const UNENCRYPTED = 'application/x-sovnas-unencrypted';
+/** Our keyring, as far as the ship can tell: fingerprints of sealed bytes. */
+export interface KeysInfo { on: boolean; ring: string; epoch: number; book: string }
+
+export type { VOffer, VShare };
 
 export interface DriveState {
   our: string;
@@ -81,6 +90,9 @@ export interface DriveState {
   trash: Trashed[];
   jobs: Job[];
   vault: VaultInfo;
+  keys: KeysInfo;
+  vshares: VShare[];
+  voffers: VOffer[];
 }
 
 /** A background move between My Drive and the host disk. */
@@ -102,6 +114,9 @@ export interface Listing {
   role?: Perm;
   entries?: Entry[];
   msg?: string;
+  /** Encrypted disks: things that aren't encrypted, and things that are gone. */
+  plain?: number;
+  missing?: number;
 }
 
 export interface SearchHit extends Entry {

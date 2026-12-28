@@ -1,17 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { checkDirect, directFileUrl, fileUrl, list, moveAcross, op, our } from '../api';
+import { fileUrl as shipUrl, moveAcross, our } from '../api';
+import { useSession } from '../crypto/browser';
+import * as drive from '../drive';
 import {
   IconChevron, IconDisk, IconDownload, IconFolderPlus, IconGrid, IconList, IconMore, IconMove, IconOpen,
   IconPencil, IconRefresh, IconShare, IconShip, IconTrash, IconUpload, KindIcon,
 } from '../icons';
-import { DriveState, Entry, Loc, Perm, UNENCRYPTED } from '../types';
+import { DriveState, Entry, Loc, Perm } from '../types';
 import { filesFromDrop, uploader } from '../uploads';
 import { baseName, canPreview, formatBytes, formatDate, joinPath, kindOf, parentPath } from '../util';
 import MoveDialog from './MoveDialog';
 import Preview from './Preview';
 import { ConfirmDialog, ContextMenu, MenuItem, PromptDialog, Spinner, useToast } from './primitives';
 import ShareDialog from './ShareDialog';
-import { VaultBanner } from './Vault';
+import { VaultBanner } from './Keys';
 
 type Sort = 'name' | 'mod' | 'size';
 
@@ -37,7 +39,9 @@ export default function Browser({ loc, root, rootLabel, state, refreshKey, onNav
   const [menu, setMenu] = useState<{ x: number; y: number; entry: Entry } | null>(null);
   const [dialog, setDialog] = useState<React.ReactNode>(null);
   const [dragOver, setDragOver] = useState(false);
-  const [direct, setDirect] = useState(false);
+  const [odd, setOdd] = useState({ plain: 0, missing: 0 });
+  useSession();                              // re-render as keys come and go
+  const sealed = drive.isSealed(loc);
   const fileInput = useRef<HTMLInputElement>(null);
   const dirInput = useRef<HTMLInputElement>(null);
   const reqId = useRef(0);
@@ -45,17 +49,17 @@ export default function Browser({ loc, root, rootLabel, state, refreshKey, onNav
   const canEdit = role === 'owner' || role === 'editor';
 
   useEffect(() => { localStorage.setItem('sovnas:view', view); }, [view]);
-  useEffect(() => { checkDirect(state).then(setDirect); }, [state.host.live, state.host.port, state.host.token]);
 
   const load = useCallback(async (quiet = false) => {
     const id = ++reqId.current;
     if (!quiet) setLoading(true);
     try {
-      const r = await list(loc);
+      const r = await drive.list(loc);
       if (id !== reqId.current) return;
       if (r.ok) {
         setEntries(r.entries || []);
         setRole(r.role || 'viewer');
+        setOdd({ plain: r.plain || 0, missing: r.missing || 0 });
         setError(null);
       } else {
         setEntries(null);
@@ -66,7 +70,7 @@ export default function Browser({ loc, root, rootLabel, state, refreshKey, onNav
     } finally {
       if (id === reqId.current) setLoading(false);
     }
-  }, [loc.ship, loc.vol, loc.path]);
+  }, [loc.ship, loc.vol, loc.path, sealed]);
 
   useEffect(() => {
     setEntries(null);
@@ -96,31 +100,35 @@ export default function Browser({ loc, root, rootLabel, state, refreshKey, onNav
 
   const at = (e: Entry): Loc => ({ ...loc, path: joinPath(loc.path, e.name) });
 
-  const urlFor = (e: Entry, dl = false) =>
-    local && loc.vol === 'host' && direct ? directFileUrl(state, at(e).path, dl) : fileUrl(at(e), dl);
-
-  const plain = (e: Entry) => e.mime === UNENCRYPTED;
+  const odds: Record<string, string> = {
+    changed: 'replaced or rolled back', misplaced: 'moved or swapped', unreadable: 'can’t be decrypted',
+  };
+  const broken = (e: Entry) => e.v?.warn === 'unreadable' || e.v?.warn === 'misplaced';
 
   const open = (e: Entry) => {
-    if (plain(e)) return toast('Not encrypted yet, so it can’t be opened here. Encrypt it from the banner above.', false);
+    if (broken(e)) return toast(`This item was ${e.v?.warn === 'misplaced' ? 'moved or swapped by something other than SovNAS' : 'damaged, or encrypted with another key'}, so it won’t open.`, false);
     if (e.dir) return onNavigate(at(e));
     if (canPreview(e)) {
-      setDialog(<Preview entry={e} url={urlFor(e)} downloadUrl={urlFor(e, true)} remote={!local}
-        onClose={() => setDialog(null)} />);
+      setDialog(<Preview entry={e} open={(progress, signal) => drive.fileUrl(at(e), e, { progress, signal })} download={() => download(e)}
+        note={[sealed ? 'encrypted' : '', local ? '' : 'streamed over Urbit'].filter(Boolean).join(', ')} onClose={() => setDialog(null)} />);
     } else download(e);
   };
 
-  const download = (e: Entry) => {
-    const a = document.createElement('a');
-    a.href = urlFor(e, true);
-    a.download = e.name;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+  const download = async (e: Entry) => {
+    try {
+      const href = await drive.fileUrl(at(e), e, { download: true });
+      const a = document.createElement('a');
+      a.href = href;
+      a.download = e.name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      if (href.startsWith('blob:')) setTimeout(() => drive.closeUrl(href), 60_000);
+    } catch (err: any) { toast(err?.message || String(err), false); }
   };
 
-  const run = async (body: Record<string, unknown>, ok?: string) => {
-    const r = await op({ ship: loc.ship, vol: loc.vol, ...body });
+  const run = async (p: Promise<{ ok: boolean; msg: string }>, ok?: string) => {
+    const r = await p;
     if (r.ok) { if (ok) toast(ok); } else toast(r.msg || 'Something went wrong', false);
     load(true);
     return r.ok;
@@ -128,14 +136,14 @@ export default function Browser({ loc, root, rootLabel, state, refreshKey, onNav
 
   const newFolder = () => setDialog(
     <PromptDialog title="New folder" initial="Untitled folder" confirm="Create" onClose={() => setDialog(null)}
-      onSubmit={async (name) => { setDialog(null); await run({ op: 'mkdir', path: joinPath(loc.path, name) }); }} />,
+      onSubmit={async (name) => { setDialog(null); await run(drive.mkdir({ ...loc, path: joinPath(loc.path, name) })); }} />,
   );
 
   const rename = (e: Entry) => setDialog(
     <PromptDialog title="Rename" initial={e.name} confirm="Rename" selectStem={!e.dir} onClose={() => setDialog(null)}
       onSubmit={async (name) => {
         setDialog(null);
-        if (name !== e.name) await run({ op: 'mv', path: at(e).path, to: joinPath(loc.path, name) });
+        if (name !== e.name) await run(drive.move(at(e), joinPath(loc.path, name)));
       }} />,
   );
 
@@ -143,14 +151,14 @@ export default function Browser({ loc, root, rootLabel, state, refreshKey, onNav
     <ConfirmDialog
       title={es.length === 1 ? `Delete “${es[0].name}”?` : `Delete ${es.length} items?`}
       body={local
-        ? (loc.vol === 'ship' ? 'Items go to the trash, where you can restore them.' : 'Items move to the host disk trash folder (.sovnas-trash).')
+        ? (loc.vol === 'ship' || sealed ? 'Items go to the trash, where you can restore them.' : 'Items move to the host disk trash folder (.sovnas-trash).')
         : `Items move to ~${loc.ship.slice(1)}'s trash.`}
       confirm="Delete"
       onClose={() => setDialog(null)}
       onConfirm={async () => {
         setDialog(null);
         let n = 0;
-        for (const e of es) if ((await op({ op: 'rm', ship: loc.ship, vol: loc.vol, path: at(e).path })).ok) n++;
+        for (const e of es) if ((await drive.remove(at(e))).ok) n++;
         toast(n === es.length ? `Deleted ${n} item${n === 1 ? '' : 's'}` : `Deleted ${n} of ${es.length}`, n === es.length);
         setSelected(new Set());
         load(true);
@@ -168,7 +176,7 @@ export default function Browser({ loc, root, rootLabel, state, refreshKey, onNav
         setDialog(null);
         let n = 0;
         for (const e of es) {
-          if ((await op({ op: 'mv', ship: loc.ship, vol: loc.vol, path: at(e).path, to: joinPath(dest, e.name) })).ok) n++;
+          if ((await drive.move(at(e), joinPath(dest, e.name))).ok) n++;
         }
         toast(n === es.length ? `Moved ${n} item${n === 1 ? '' : 's'}` : `Moved ${n} of ${es.length}`, n === es.length);
         setSelected(new Set());
@@ -177,11 +185,19 @@ export default function Browser({ loc, root, rootLabel, state, refreshKey, onNav
     />,
   );
 
-  // in-ship <-> host disk; the ship does the copying in the background
+  // in-ship <-> host disk.  The ship does the copying in the background,
+  // unless the disk is encrypted: then only this page can
   const otherVol = loc.vol === 'ship' ? 'Host disk' : 'My Drive';
   const canCross = local && state.host.live;
   const cross = async (es: Entry[]) => {
     let started = 0;
+    if (state.vault.on) {
+      const to: Loc = { ship: our, vol: loc.vol === 'ship' ? 'host' : 'ship', path: loc.path };
+      for (const e of es) await uploader.cross(loc, e, to).then(() => started++, (err) => toast(err.message, false));
+      if (started) toast(`Moving to ${otherVol}. Keep this page open until it’s done.`);
+      setSelected(new Set());
+      return;
+    }
     for (const e of es) {
       const r = await moveAcross(loc.vol, at(e).path);
       if (r.ok) started++; else toast(r.msg || `Couldn't move ${e.name}`, false);
@@ -191,7 +207,7 @@ export default function Browser({ loc, root, rootLabel, state, refreshKey, onNav
   };
 
   const share = (e: Entry) => setDialog(
-    <ShareDialog state={state} vol={loc.vol} path={at(e).path} dir={e.dir} name={e.name} onClose={() => setDialog(null)} />,
+    <ShareDialog state={state} vol={loc.vol} path={at(e).path} dir={e.dir} name={e.name} entry={e} onClose={() => setDialog(null)} />,
   );
 
   const menuItems = (e: Entry): MenuItem[] => {
@@ -285,7 +301,7 @@ export default function Browser({ loc, root, rootLabel, state, refreshKey, onNav
     const names: string[] = JSON.parse(moving).filter((n: string) => joinPath(loc.path, n) !== dest);
     let n = 0;
     for (const name of names) {
-      if ((await op({ op: 'mv', ship: loc.ship, vol: loc.vol, path: joinPath(loc.path, name), to: joinPath(dest, name) })).ok) n++;
+      if ((await drive.move({ ...loc, path: joinPath(loc.path, name) }, joinPath(dest, name))).ok) n++;
     }
     if (n) toast(`Moved ${n} item${n === 1 ? '' : 's'} to ${label}`);
     load(true);
@@ -322,7 +338,7 @@ export default function Browser({ loc, root, rootLabel, state, refreshKey, onNav
   );
 
   const thumb = (e: Entry) =>
-    kindOf(e) === 'image' && local && e.size < 8 * 1024 * 1024 && !/svg/.test(e.mime);
+    kindOf(e) === 'image' && local && !broken(e) && e.size < 8 * 1024 * 1024 && !/svg/.test(e.mime);
 
   return (
     <div
@@ -388,7 +404,7 @@ export default function Browser({ loc, root, rootLabel, state, refreshKey, onNav
         </div>
       )}
 
-      {local && loc.vol === 'host' && <VaultBanner state={state} plain={(entries || []).filter(plain).length} />}
+      {sealed && <VaultBanner state={state} plain={odd.plain} missing={odd.missing} changed={(entries || []).filter((x) => x.v?.warn).length} />}
 
       {/* body */}
       <div className="min-h-0 flex-1 overflow-auto px-4 pb-24" onMouseDown={(ev) => { if (ev.target === ev.currentTarget) setSelected(new Set()); }}>
@@ -435,9 +451,9 @@ export default function Browser({ loc, root, rootLabel, state, refreshKey, onNav
                   >
                     <td className="py-2 pl-3">
                       <div className="flex min-w-0 items-center gap-3">
-                        <KindIcon kind={kindOf(e)} className={`w-6 h-6 shrink-0 ${plain(e) ? 'opacity-40' : ''}`} />
-                        <span className={`truncate ${plain(e) ? 'text-neutral-400' : ''}`} title={e.name}>{e.name}</span>
-                        {plain(e) && <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-xs text-amber-800 dark:bg-amber-900/40 dark:text-amber-200">not encrypted</span>}
+                        <KindIcon kind={kindOf(e)} className={`w-6 h-6 shrink-0 ${broken(e) ? 'opacity-40' : ''}`} />
+                        <span className={`truncate ${broken(e) ? 'text-neutral-400' : ''}`} title={e.name}>{e.name}</span>
+                        {e.v?.warn && <span className="shrink-0 rounded-full bg-red-100 px-2 py-0.5 text-xs text-red-800 dark:bg-red-900/40 dark:text-red-200">{odds[e.v.warn]}</span>}
                       </div>
                     </td>
                     <td className="hidden py-2 text-neutral-500 md:table-cell">{formatDate(e.mod)}</td>
@@ -459,7 +475,7 @@ export default function Browser({ loc, root, rootLabel, state, refreshKey, onNav
             {sorted.map((e) => {
               const sel = selected.has(e.name);
               return (
-                <div key={e.name}
+                <div key={e.name + (e.v ? e.v.row.disk : '')}
                   draggable={canEdit}
                   onDragStart={(ev) => dragStart(ev, e)}
                   onDragOver={(ev) => e.dir && ev.dataTransfer.types.includes('application/x-sovnas') && ev.preventDefault()}
@@ -471,12 +487,12 @@ export default function Browser({ loc, root, rootLabel, state, refreshKey, onNav
                 >
                   <div className="flex aspect-[4/3] items-center justify-center overflow-hidden bg-white dark:bg-neutral-950">
                     {thumb(e)
-                      ? <img src={urlFor(e)} alt="" loading="lazy" className="h-full w-full object-cover" />
+                      ? <Thumb loc={at(e)} e={e} sealed={sealed} />
                       : <KindIcon kind={kindOf(e)} className="w-14 h-14" />}
                   </div>
                   <div className="flex items-center gap-2 px-3 py-2">
                     <KindIcon kind={kindOf(e)} className="w-4 h-4 shrink-0" />
-                    <span className={`truncate text-sm ${plain(e) ? 'text-neutral-400' : ''}`} title={plain(e) ? `${e.name} (not encrypted)` : e.name}>{e.name}</span>
+                    <span className={`truncate text-sm ${e.v?.warn ? 'text-red-700 dark:text-red-300' : ''}`} title={e.v?.warn ? `${e.name} (${odds[e.v.warn]})` : e.name}>{e.name}</span>
                   </div>
                 </div>
               );
@@ -494,6 +510,29 @@ export default function Browser({ loc, root, rootLabel, state, refreshKey, onNav
       )}
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems(menu.entry)} onClose={() => setMenu(null)} />}
       {dialog}
+    </div>
+  );
+}
+
+/** A small picture; an encrypted one is decrypted when it scrolls into view. */
+function Thumb({ loc, e, sealed }: { loc: Loc; e: Entry; sealed: boolean }) {
+  const [url, setUrl] = useState(sealed ? null : shipUrl(loc));
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!sealed) return;
+    let [made, over]: [string | null, boolean] = [null, false];
+    const ctl = new AbortController();
+    const seen = new IntersectionObserver((es) => {
+      if (!es.some((x) => x.isIntersecting)) return;
+      seen.disconnect();
+      drive.fileUrl(loc, e, { signal: ctl.signal }).then((u) => { made = u; if (over) drive.closeUrl(u); else setUrl(u); }, () => {});
+    });
+    if (ref.current) seen.observe(ref.current);
+    return () => { over = true; ctl.abort(); seen.disconnect(); if (made) drive.closeUrl(made); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <div ref={ref} className="flex h-full w-full items-center justify-center">
+      {url ? <img src={url} alt="" loading="lazy" className="h-full w-full object-cover" /> : <KindIcon kind="image" className="w-14 h-14 opacity-50" />}
     </div>
   );
 }

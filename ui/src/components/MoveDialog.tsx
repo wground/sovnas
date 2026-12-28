@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { list } from '../api';
+import { list } from '../drive';
 import { IconChevron, KindIcon } from '../icons';
 import { Entry, Loc } from '../types';
 import { baseName, isInside, joinPath, parentPath } from '../util';

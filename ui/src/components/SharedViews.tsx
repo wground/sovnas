@@ -1,8 +1,12 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { fileUrl, op } from '../api';
+import { useSession } from '../crypto/browser';
+import type { Offer as Opened, VOffer } from '../crypto/session';
+import * as drive from '../drive';
+import { Locked } from './Keys';
 import Preview from './Preview';
-import { IconGlobe, IconPeople, IconRefresh, IconRestore, IconTrash, KindIcon } from '../icons';
-import { DriveState, Loc, Offer, SearchHit, Share, Trashed } from '../types';
+import { IconGlobe, IconLock, IconPeople, IconRefresh, IconRestore, IconTrash, KindIcon } from '../icons';
+import { DriveState, Entry, Loc, Offer, SearchHit, Share, Trashed, VShare } from '../types';
 import { baseName, formatBytes, formatDate, kindOf, validShip } from '../util';
 import { Btn, ConfirmDialog, Spinner, useToast } from './primitives';
 import ShareDialog, { Sigil } from './ShareDialog';
@@ -28,7 +32,7 @@ function Empty({ icon, title, body }: { icon: React.ReactNode; title: string; bo
 
 // ------------------------------------------------------- shared with me ---
 
-export function SharedWithMe({ state, onOpen }: { state: DriveState; onOpen: (root: Loc, label: string) => void }) {
+export function SharedWithMe({ state, onOpen, onOpenSealed }: { state: DriveState; onOpen: (root: Loc, label: string) => void; onOpenSealed: (o: VOffer) => void }) {
   const toast = useToast();
   const [who, setWho] = useState('');
   const [preview, setPreview] = useState<Offer | null>(null);
@@ -54,7 +58,8 @@ export function SharedWithMe({ state, onOpen }: { state: DriveState; onOpen: (ro
           <Btn kind="plain" disabled={!ship} onClick={() => { if (ship) { ask(ship); setWho(''); } }}><IconRefresh className="w-4 h-4" />Check ship</Btn>
         </div>
       </Header>
-      {byHost.length === 0 ? (
+      {state.voffers.length > 0 && <SealedOffers state={state} onOpen={onOpenSealed} />}
+      {byHost.length === 0 && state.voffers.length > 0 ? null : byHost.length === 0 ? (
         <Empty icon={<IconPeople />} title="Nothing shared with you yet"
           body={<>When another ship shares a file or folder with you, it shows up here. Already expecting something? Enter their @p above to check.</>} />
       ) : (
@@ -89,8 +94,73 @@ export function SharedWithMe({ state, onOpen }: { state: DriveState; onOpen: (ro
         // a file shared on its own: we can't list its folder, so open it directly
         const loc = { ship: preview.host, vol: preview.vol, path: preview.path };
         const entry = { name: preview.name, dir: false, size: 0, mod: 0, mime: '' };
-        return <Preview entry={entry} url={fileUrl(loc)} downloadUrl={fileUrl(loc, true)} remote onClose={() => setPreview(null)} />;
+        return <Preview entry={entry} open={async () => fileUrl(loc)} note="streamed over Urbit" download={() => { location.href = fileUrl(loc, true); }} onClose={() => setPreview(null)} />;
       })()}
+    </div>
+  );
+}
+
+/** Encrypted things others offer us: what they are only shows once we've
+ *  opened the key they sealed to us. */
+function SealedOffers({ state, onOpen }: { state: DriveState; onOpen: (o: VOffer) => void }) {
+  const toast = useToast();
+  const s = useSession();
+  const [seen, setSeen] = useState<Record<string, { name: string; signed: boolean; err?: string }>>({});
+  const [busy, setBusy] = useState('');
+  const [preview, setPreview] = useState<{ o: VOffer; name: string } | null>(null);
+  const id = (o: VOffer) => `${o.host}/${o.sid}/${o.grant}`;
+  useEffect(() => {
+    if (s?.status !== 'open') { setSeen({}); setPreview(null); return; }
+    for (const o of state.voffers) {
+      if (seen[id(o)]) continue;
+      const done = (x: { name: string; signed: boolean; err?: string }) => setSeen((m) => ({ ...m, [id(o)]: x }));
+      if (o.ok) s.nameOf(o).then((name) => done({ name, signed: true }), (e) => done({ name: '', signed: false, err: e.message }));
+      else s.look(o).then((x: Opened) => { s.core.free(x.grant.key); done({ name: x.grant.name, signed: x.signed }); }, (e) => done({ name: '', signed: false, err: e.message }));
+    }
+  }, [s?.status, state.voffers]);
+  if (s && s.status !== 'open') {
+    return (
+      <div className="px-6 pb-4">
+        <p className="flex items-center gap-2 text-sm"><IconLock className="w-4 h-4" />{state.voffers.length} encrypted item{state.voffers.length === 1 ? '' : 's'} shared with you.</p>
+        <Locked state={state} />
+      </div>
+    );
+  }
+  const act = async (o: VOffer, f: () => Promise<void>, ok: string) => {
+    setBusy(id(o));
+    try { await f(); toast(ok); } catch (e: any) { toast(e?.message || String(e), false); } finally { setBusy(''); }
+  };
+  const open = (o: VOffer, name: string) => (o.dir ? onOpen(o) : setPreview({ o, name }));
+  const at = preview && { loc: { ship: preview.o.host, vol: 'share' as const, path: '/' + preview.o.sid }, e: { name: preview.name, dir: false, size: 0, mod: 0, mime: '' } as Entry };
+  return (
+    <div className="space-y-2 px-6 pb-6">
+      {state.voffers.map((o) => {
+        const x = seen[id(o)];
+        return (
+          <div key={o.host + o.sid} className={`flex flex-wrap items-center gap-3 rounded-xl border p-3 ${o.ok ? 'border-neutral-200 dark:border-neutral-800' : 'border-brand/40 bg-brand/5'}`}>
+            <KindIcon kind={kindOf({ name: x?.name || '', dir: o.dir, mime: '' })} className="w-8 h-8 shrink-0" />
+            <button disabled={!o.ok || !!x?.err} onClick={() => open(o, x?.name || 'file')} className="min-w-0 flex-1 text-left">
+              <span className="flex items-center gap-1.5 truncate text-sm font-medium">{x ? x.name || 'Can’t be opened' : <Spinner className="w-4 h-4" />}<IconLock className="w-3.5 h-3.5 shrink-0 text-neutral-400" /></span>
+              <span className="block text-xs text-neutral-500">from <span className="font-mono">{o.host}</span> · {o.role === 'editor' ? 'can edit' : 'can view'}{x && !x.err ? (x.signed ? ' · signed by their ship' : '') : ''}</span>
+              {x?.err && <span className="block text-xs text-red-600">{x.err}</span>}
+              {x && !x.err && !x.signed && <span className="block text-xs text-red-600">Not signed by {o.host}. Don’t accept it.</span>}
+            </button>
+            {busy === id(o) ? <Spinner className="w-5 h-5" /> : o.ok ? (
+              <Btn kind="ghost" onClick={() => act(o, () => s!.decline(o), 'Removed from your list')}>Remove</Btn>
+            ) : (
+              <>
+                <Btn kind="primary" disabled={!x?.signed} onClick={() => act(o, () => s!.accept(o), 'Accepted')}>Accept</Btn>
+                <Btn kind="ghost" onClick={() => act(o, () => s!.decline(o), 'Declined')}>Decline</Btn>
+              </>
+            )}
+          </div>
+        );
+      })}
+      {at && (
+        <Preview entry={at.e} note="encrypted, streamed over Urbit" open={(progress, signal) => drive.fileUrl(at.loc, at.e, { progress, signal })}
+          download={() => drive.fileUrl(at.loc, at.e, { download: true }).then((u) => { const a = document.createElement('a'); a.href = u; a.download = at.e.name; a.click(); }, (e) => toast(e.message, false))}
+          onClose={() => setPreview(null)} />
+      )}
     </div>
   );
 }
@@ -99,10 +169,49 @@ export function SharedWithMe({ state, onOpen }: { state: DriveState; onOpen: (ro
 
 export function SharedByMe({ state, onOpen }: { state: DriveState; onOpen: (loc: Loc) => void }) {
   const [editing, setEditing] = useState<Share | null>(null);
+  // the ship knows encrypted shares only by their encrypted paths
+  const s = useSession();
+  const sealed = state.vault.on;
+  const plain = state.shares.filter((x) => !(sealed && x.vol === 'host'));
+  const paths = [...new Set([...state.vshares.map((x) => x.path), ...state.shares.filter((x) => sealed && x.vol === 'host').map((x) => x.path)])];
+  const [real, setReal] = useState<Record<string, { path: string; entry?: Entry }>>({});
+  const [open, setOpen] = useState<string | null>(null);
+  useEffect(() => {
+    if (s?.status !== 'open') { setReal({}); return; }
+    (async () => {
+      for (const p of paths) {
+        const r = await s.fs.fromDisk(p).catch(() => null);
+        if (r) setReal((m) => ({ ...m, [p]: { path: r.path, entry: r.v ? { name: r.v.name, dir: r.v.dir, size: r.v.size, mod: r.v.mod, mime: '', v: r.v } : undefined } }));
+      }
+    })();
+  }, [s?.status, paths.join()]);
+  const who = (p: string) => state.vshares.filter((x: VShare) => x.path === p).map((x) => `${x.ship}${x.role === 'editor' ? ' (edit)' : ''}${x.ok ? '' : ' (not accepted yet)'}`).join(', ');
   return (
     <div className="flex-1 overflow-auto pb-24">
       <Header title="Shared by me" />
-      {state.shares.length === 0 ? (
+      {paths.length > 0 && (
+        <ul className="mb-2 px-4">
+          {paths.map((p) => {
+            const r = real[p];
+            const linked = state.shares.some((x) => x.vol === 'host' && x.path === p && x.link);
+            return (
+              <li key={p} className="flex items-center gap-3 rounded-lg px-3 py-2 text-sm hover:bg-neutral-50 dark:hover:bg-neutral-900">
+                <KindIcon kind={kindOf({ name: r ? baseName(r.path) : '', dir: r?.entry?.dir ?? true, mime: '' })} className="w-6 h-6 shrink-0" />
+                <button disabled={!r} className="min-w-0 flex-1 text-left" onClick={() => r && onOpen({ ship: state.our, vol: 'host', path: r.entry && !r.entry.dir ? r.path.slice(0, r.path.lastIndexOf('/')) || '/' : r.path })}>
+                  <span className="flex items-center gap-1.5 truncate">{r ? baseName(r.path) : 'Unlock to see its name'}<IconLock className="w-3.5 h-3.5 text-neutral-400" /></span>
+                  <span className="block truncate font-mono text-xs text-neutral-500">{who(p) || '—'}</span>
+                </button>
+                {linked && <span className="text-xs text-emerald-700 dark:text-emerald-300">Anyone with link</span>}
+                <Btn kind="ghost" disabled={!r} onClick={() => setOpen(p)}>Manage</Btn>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {open && real[open] && (
+        <ShareDialog state={state} vol="host" path={real[open].path} dir={real[open].entry?.dir ?? true} entry={real[open].entry} name={baseName(real[open].path)} onClose={() => setOpen(null)} />
+      )}
+      {plain.length === 0 && paths.length > 0 ? null : plain.length === 0 ? (
         <Empty icon={<IconGlobe />} title="You haven’t shared anything"
           body="Right-click a file or folder and choose Share to give another ship access." />
       ) : (
@@ -116,7 +225,7 @@ export function SharedByMe({ state, onOpen }: { state: DriveState; onOpen: (loc:
             </tr>
           </thead>
           <tbody>
-            {state.shares.map((s) => (
+            {plain.map((s) => (
               <tr key={s.vol + s.path} className="border-b border-neutral-100 dark:border-neutral-900">
                 <td className="py-2 pl-3">
                   <button className="flex min-w-0 items-center gap-3 hover:underline"
@@ -150,6 +259,17 @@ export function TrashView({ state }: { state: DriveState }) {
   const toast = useToast();
   const [confirm, setConfirm] = useState<React.ReactNode>(null);
   const items = [...state.trash].sort((a, b) => b.when - a.when);
+  const s = useSession();
+  const [sealed, setSealed] = useState<drive.SealedTrash[] | null>(null);
+  const open = state.vault.on && s?.status === 'open' && !state.vault.problem && state.host.live;
+  const load = () => { drive.sealedTrash().then(setSealed, (e) => { setSealed([]); toast(e.message, false); }); };
+  useEffect(() => { if (open) load(); else setSealed(null); }, [open]);
+  const back = async (t: drive.SealedTrash) => { try { toast(`Restored to ${await s!.fs.restore(t)}`); } catch (e: any) { toast(e.message, false); } load(); };
+  const wipe = async (ts: drive.SealedTrash[]) => { try { for (const t of ts) await s!.fs.purge(t); } catch (e: any) { toast(e.message, false); } load(); };
+  const purgeSealed = (ts: drive.SealedTrash[]) => setConfirm(
+    <ConfirmDialog title="Delete forever?" body={ts.length === 1 ? `“${ts[0].v.name}” will be permanently deleted. This can’t be undone.` : `${ts.length} items will be permanently deleted. This can’t be undone.`}
+      confirm="Delete forever" onClose={() => setConfirm(null)} onConfirm={() => { setConfirm(null); wipe(ts); }} />,
+  );
   const restore = async (t: Trashed) => {
     const r = await op({ op: 'restore', id: t.id });
     toast(r.ok ? `Restored “${r.msg}”` : r.msg, r.ok);
@@ -168,8 +288,31 @@ export function TrashView({ state }: { state: DriveState }) {
     <div className="flex-1 overflow-auto pb-24">
       <Header title="Trash">{items.length > 0 && <Btn kind="plain" onClick={empty}>Empty trash</Btn>}</Header>
       <p className="px-6 pb-3 text-xs text-neutral-500">
-        In-ship items stay here until you delete them forever. Host-disk deletions are kept in the <code>.sovnas-trash</code> folder on the host.
+        Items stay here until you delete them forever.{state.vault.on ? '' : ' Host-disk deletions are kept in the .sovnas-trash folder on the host.'}
       </p>
+      {state.vault.on && (
+        <section className="px-4 pb-4">
+          <div className="flex items-center gap-2 px-3 pb-1 text-sm font-medium"><IconLock className="w-4 h-4" /><span className="flex-1">Host disk</span>
+            {!!sealed?.length && <Btn kind="ghost" onClick={() => purgeSealed(sealed)}>Empty</Btn>}
+          </div>
+          {!open ? <p className="px-3 text-xs text-neutral-500">Unlock your keys to see it.</p> : sealed === null ? <Spinner className="ml-3" /> : sealed.length === 0 ? <p className="px-3 text-xs text-neutral-500">Empty.</p> : (
+            <ul>
+              {sealed.map((t) => (
+                <li key={t.disk + t.v.row.disk} className="group flex items-center gap-3 rounded-lg px-3 py-2 hover:bg-neutral-50 dark:hover:bg-neutral-900">
+                  <KindIcon kind={kindOf({ name: t.v.name, dir: t.v.dir, mime: '' })} className="w-6 h-6 shrink-0" />
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm">{t.v.name}</div>
+                    <div className="truncate text-xs text-neutral-500">{t.origin ? `from ${t.origin.slice(0, t.origin.lastIndexOf('/')) || '/'}` : 'from before encryption'}{t.time ? ` · deleted ${formatDate(t.time)}` : ''}</div>
+                  </div>
+                  <Btn kind="ghost" onClick={() => back(t)}><IconRestore className="w-4 h-4" />Restore</Btn>
+                  <Btn kind="ghost" className="text-red-600" onClick={() => purgeSealed([t])}>Delete forever</Btn>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="px-3 pt-4 text-sm font-medium">My Drive</div>
+        </section>
+      )}
       {items.length === 0 ? (
         <Empty icon={<IconTrash />} title="Trash is empty" body="Deleted in-ship files land here." />
       ) : (

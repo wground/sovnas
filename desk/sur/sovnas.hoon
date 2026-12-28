@@ -56,8 +56,8 @@
 ::  moving things between volumes, in the background
 ::
 +$  item  [rel=pax dir=? size=@ud]          ::  relative to the moved item
-+$  jstep  ?(%walk %mkdirs %mkdu %mkdir %write %head %read %rm %done %fail)
-+$  jcur  [=item off=@ud mime=@t parts=(map @ud octs) cry=(unit vread)]
++$  jstep  ?(%walk %mkdirs %mkdu %mkdir %write %read %rm %done %fail)
++$  jcur  [=item off=@ud mime=@t parts=(map @ud octs)]
 +$  job
   $:  from=loc                              ::  what is moving
       to=loc                                ::  destination folder
@@ -81,8 +81,8 @@
       free=@ud
       total=@ud
       ver=@t
-      port=@ud                              ::  direct http, 0 if none
-      token=@t                              ::  direct http secret
+      port=@ud                              ::  local network, 0 if none
+      token=@t                              ::  signs requests to it
   ==
 ::
 ::  an upload being assembled; chunks may arrive out of order
@@ -99,53 +99,85 @@
       tmp=@t                                ::  %host volume temp name
   ==
 ::
-::  the encrypted host disk (docs/encryption.md).  The daemon stores
-::  ciphertext under encrypted names; the ship translates every path.
+::  the encrypted host disk (docs/encryption.md)
 ::
-+$  vread                                   ::  a host file's crypto state
-  $:  dsk=@t                                ::  where it is on disk
-      fk=@                                  ::  file key
-      nonce=@                               ::  file nonce
-      lb=@ud                                ::  log2 block size
-      gz=?                                  ::  plaintext is gzipped
-      beg=@ud                               ::  first plaintext byte wanted
-      nb=@ud                                ::  blocks in the file
-      sto=@ud                               ::  stored size
-  ==
-+$  vup                                     ::  a file being encrypted
-  $:  fk=@
-      nonce=@
-      gz=?
-      got=@ud                               ::  plaintext bytes taken
-      sto=@ud                               ::  stored bytes written
-      rest=octs                             ::  the start of a block
-  ==
-::  a plain file to encrypt: on disk at .src, to go to plaintext path
-::  .dst under the root (or the trash, .tr); dst ~ if it already has
+::    We hold no key to any of this.  Paths, names, headers and records
+::    arrive from the owner's client already encrypted; we check who may
+::    do what, by encrypted path, and pass bytes along.  A path here is a
+::    path on the disk.
 ::
-+$  mitem  [tr=? src=pax dst=pax size=@ud]
-+$  mig                                     ::  encrypting what's plain
-  $:  dirs=(list [tr=? dst=pax])            ::  folders to make first
-      todo=(list mitem)
-      rms=(list pax)                        ::  plain folders, deepest first
-      cur=(unit [it=mitem off=@ud up=vup])
-      done=@ud
++$  fp   @                                  ::  16-byte fingerprint
++$  vnew  [name=@t full=@t head=octs]       ::  a name, and its header
++$  vop
+  $%  [%commit p=pax base=fp tmp=@t total=@ud over=? new=vnew]
+      [%mkdir p=pax base=fp new=vnew]
+      [%mv p=pax name=@t to=pax base=fp new=vnew]
+      [%trash p=pax name=@t in=@t rec=octs new=vnew]
+      ::  only for the owner
+      [%swap p=pax base=fp l=(list [name=@t new=vnew])]
+      [%rec p=pax base=fp rec=octs]         ::  a new folder record
+      [%drop p=pax]                         ::  delete for good
+      [%note p=pax l=(list [name=@t =fp])]  ::  headers seen, if unknown
+  ==
++$  sealing                                 ::  the daemon encrypting
+  $:  done=@ud                              ::  bytes
       total=@ud
-      bad=@ud                               ::  items that failed
-      msg=@t                                ::  the last failure
-      fin=?                                 ::  finished
+      left=@ud                              ::  items
+      bad=@ud
+      msg=@t                                ::  the last problem; no names
+      fin=?
   ==
+::  what each folder should hold: the fingerprint of every header we've
+::  seen written, and under '' that of the folder's own record
+::
++$  prints  (map pax (map @t fp))
 +$  vault
   $:  on=?                                  ::  the host disk is encrypted
-      vk=@                                  ::  volume key; 0 while locked
-      vid=@                                 ::  vault id
-      box=octs                              ::  .sovnas-vault, as last seen
-      ivs=(map pax @)                       ::  folder IVs, by disk path
       root=@t                               ::  the host folder it's for
-      lock=@t                               ::  why it's locked, or ''
-      want=(unit [vk=@ rk=@ vid=@])         ::  key shown, not yet confirmed
-      mig=(unit mig)
-      vups=(map [ship @uv] vup)             ::  uploads being encrypted
+      lock=@t                               ::  why it can't be used, or ''
+      =prints
+      seal=(unit sealing)
+  ==
+::  a ship owner's public key, signed with their networking key
+::
++$  idcard  [life=@ud pk=octs sig=@]
+::  the owner's keyring and notes, neither of which we can read
+::
++$  keys
+  $:  ring=(unit octs)
+      pk=octs                               ::  the public key in it
+      book=octs
+  ==
+::  encrypted shares: each guest gets the key sealed to their card.  A
+::  guest is served only once they've accepted, signed.
+::
++$  vshare
+  $:  =pax
+      dir=?
+      who=ship
+      =role
+      grant=octs                            ::  the key, sealed to them
+      life=@ud                              ::  ours, when signing
+      sig=@
+      ok=?                                  ::  accepted
+  ==
++$  voffer  [sid=@uv =pax dir=? =role grant=octs life=@ud sig=@]
+::
+::  what our own client asks for, jammed, at /api/do; ships as text
+::
++$  cmd
+  $%  [%ring old=fp new=octs pk=octs]       ::  .old: what it replaces, or 0
+      [%book old=fp new=octs]
+      [%vault-on rec=octs]                  ::  the root folder's record
+      [%vault-fix ~]                        ::  write our keyring back
+      [%vault-adopt ~]                      ::  use the disk's keyring
+      [%vault-forget ~]                     ::  this folder isn't encrypted
+      [%seal ~]                             ::  encrypt what's plain
+      [%vop who=@t =vop]
+      [%vshare p=pax dir=? who=@t =role grant=octs]
+      [%vunshare sid=@uv]
+      [%vaccept who=@t sid=@uv]
+      [%vdecline who=@t sid=@uv]
   ==
 ::
 ::  cross-ship protocol, mark %sovnas-peer
@@ -168,6 +200,16 @@
       [%head id=@uv size=@ud mime=@t =enc mod=@da off=@ud len=@ud]
       [%data id=@uv off=@ud data=octs]
       [%result id=@uv ok=? msg=@t]
+      ::  encrypted shares (2.0)
+      ::
+      [%card-ask id=@uv]
+      [%card id=@uv card=(unit idcard)]
+      [%voffers offers=(list voffer)]
+      [%vaccept sid=@uv life=@ud sig=@]
+      [%vls id=@uv p=pax walk=? dirs=?]
+      [%vlisting id=@uv =role data=octs]
+      [%vput id=@uv p=pax tmp=@t off=@ud data=octs]
+      [%vop id=@uv =vop]
   ==
 ::
 ::  who gets the result of an operation
@@ -181,6 +223,8 @@
       [%op rid=@ta]                         ::  json result
       [%dl rid=@ta name=@t dl=? partial=? at=@ud left=@ud started=?]
       [%up rid=@ta]                         ::  upload chunk
+      [%vls rid=@ta]                        ::  encrypted listing
+      [%card rid=@ta]
   ==
 ::
 ::  a file being streamed to another ship, or to our browser
@@ -196,7 +240,14 @@
       name=@t
       dl=?                                  ::  as attachment
       partial=?                             ::  range request
-      cry=(unit vread)                      ::  encrypted host file
+  ==
+::
+::  who an encrypted listing is for
+::
++$  vlsto
+  $%  [%http rid=@ta]
+      [%pub rid=@ta]                        ::  through a public link
+      [%peer =ship id=@uv =role]
   ==
 ::
 ::  daemon request continuations
@@ -212,19 +263,17 @@
       [%df ~]
       [%job id=@uv]
       ::  encrypted host disk
-      [%vault step=?(%info %put %root %trash %sync) rid=(unit @ta)]
-      [%vop to=dest op=?(%mkdir %rm %mv) =loc nu=(unit loc) src=pax dst=pax iv=@]
-      [%vhead key=[ship @uv]]
-      [%vwrite key=[ship @uv] to=dest dir=pax names=(list @t) last=?]
-      [%vfind rid=@ta q=@t]
-      [%vjob id=@uv iv=@]
-      [%mig step=?(%walk %twalk %mkdir %head %read %write %rm %rmdir)]
-      [%vfix ~]
+      [%vault step=?(%info %ring) rid=(unit @ta)]
+      [%von step=?(%ring %rec) rid=@ta rec=octs]
+      [%vls to=vlsto p=pax walk=?]
+      [%vput to=dest]
+      [%vop to=dest =vop]
+      [%seal rid=(unit @ta)]
   ==
 ::
 ::  what a poke-ack to a peer means; acks arrive in send order
 ::
-+$  atag  $@(~ $%([%serve id=@uv] [%up id=@uv]))
++$  atag  $@(~ $%([%serve id=@uv] [%up id=@uv] [%ask id=@uv]))
 ::
 ::  daemon wire protocol (lick mark %sovnas)
 ::
@@ -243,46 +292,30 @@
       [%mkdirs p=@t]                        ::  mkdir -p
       [%mkdu p=@t]                          ::  mkdir, renaming if taken
       [%wgz p=@t tmp=@t off=@ud data=octs total=@ud]  ::  %write, gunzip
-      ::  sovnasd 1.2+, the encrypted host disk; names are as on disk,
-      ::  and cands are [disk full] names to try in order
-      [%vault ~]                            ::  [(unit octs) root-iv trash-iv]
-      [%put-vault data=octs]
-      [%setiv p=@t iv=@]                    ::  a folder's IV, set if unset
-      [%lsv p=@t]
-      [%walkv p=@t dirs=?]
-      [%mkdirv p=@t cands=(list [@t @t]) iv=@]
-      [%wv p=@t tmp=@t off=@ud data=octs total=@ud cands=(list [@t @t])]
-      [%mvv from=@t side=? p=@t cands=(list [@t @t])]
-      [%rmv p=@t side=? deep=?]             ::  delete for good
+      ::  sovnasd 2.0+, the encrypted host disk
+      [%vault ~]                            ::  [keyring root-record], units
+      [%vring data=octs]
+      [%vrec p=@t rec=octs]
+      [%vls p=@t]                           ::  a listing we don't read
+      [%vwalk p=@t dirs=?]
+      [%vput tmp=@t off=@ud data=octs]
+      [%vcommit p=@t tmp=@t total=@ud over=? new=vnew]
+      [%vmkdir p=@t new=vnew]
+      [%vmv p=@t name=@t to=@t new=vnew]
+      [%vswap p=@t l=(list [name=@t new=vnew])]
+      [%vtrash p=@t name=@t in=@t rec=octs new=vnew]
+      [%vdrop p=@t]
+      [%vseal pk=octs]
   ==
 +$  dres
   $%  [%info root=@t free=@ud total=@ud ver=@t port=@ud]
       [%res id=@ud ok=? body=*]
       [%changed p=@t]
+      [%sealing =sealing]
   ==
 ::
-+$  state-2
-  $:  %2
-      files=tree                            ::  %ship volume
-      blobs=(map @uvH blob)
-      used=@ud                              ::  bytes stored in-ship
-      trash=(map @uv trashed)
-      =settings
-      host=hostd
-      shares=(map loc share)
-      links=(map @t loc)                    ::  public link tokens
-      offers=(map ship (list offer))        ::  shared with us
-      peers=(map ship ?)                    ::  has %sovnas? (last ack)
-      ups=(map [ship @uv] upload)           ::  uploads in progress
-      waits=(map @uv [host=ship =wait])     ::  requests to other ships
-      serves=(map [ship @uv] serve)         ::  outgoing streams
-      dpends=(map @ud dpend)                ::  pending daemon requests
-      acks=(map ship (qeu atag))            ::  expected poke-acks
-      nonce=@ud
-  ==
-::
-+$  state-3
-  $:  %3
++$  state-5
+  $:  %5
       files=tree                            ::  %ship volume
       blobs=(map @uvH blob)
       used=@ud                              ::  bytes stored in-ship
@@ -301,28 +334,9 @@
       nonce=@ud
       =prefs
       jobs=(map @uv job)                    ::  moves between volumes
-  ==
-::
-+$  state-4
-  $:  %4
-      files=tree                            ::  %ship volume
-      blobs=(map @uvH blob)
-      used=@ud                              ::  bytes stored in-ship
-      trash=(map @uv trashed)
-      =settings
-      host=hostd
-      shares=(map loc share)
-      links=(map @t loc)                    ::  public link tokens
-      offers=(map ship (list offer))        ::  shared with us
-      peers=(map ship ?)                    ::  has %sovnas? (last ack)
-      ups=(map [ship @uv] upload)           ::  uploads in progress
-      waits=(map @uv [host=ship =wait])     ::  requests to other ships
-      serves=(map [ship @uv] serve)         ::  outgoing streams
-      dpends=(map @ud dpend)                ::  pending daemon requests
-      acks=(map ship (qeu atag))            ::  expected poke-acks
-      nonce=@ud
-      =prefs
-      jobs=(map @uv job)                    ::  moves between volumes
-      =vault                                ::  host disk encryption
+      =keys
+      =vault
+      vshares=(map @uv vshare)              ::  encrypted shares, by us
+      voffers=(map ship (map @uv [ok=? =voffer]))    ::  and with us
   ==
 --

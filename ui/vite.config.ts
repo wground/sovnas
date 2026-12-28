@@ -1,29 +1,34 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
-// The build goes straight into the desk.  File names stay fixed and
-// lowercase (clay paths are knots); scripts/stamp.mjs adds ?v=<hash>
-// to index.html so browsers pick up new builds.
+// scripts/build.mjs runs this once for each page, and it goes straight into
+// the desk.  File names stay fixed and lowercase (clay paths are knots); a
+// ?v=<hash> tells browsers about new builds.
+const page = process.env.PAGE || 'index';
+
 export default defineConfig({
   plugins: [react()],
   base: '/apps/sovnas/',
+  define: { __V__: JSON.stringify(process.env.V || 'dev') },
   server: {
     proxy: {
       '/~': 'http://localhost:8081',
       '/apps/sovnas/api': 'http://localhost:8081',
-      '/apps/sovnas/pub': 'http://localhost:8081',
+      '/apps/sovnas/pub/': 'http://localhost:8081',
       '/session.js': 'http://localhost:8081',
     },
   },
   build: {
-    outDir: '../desk/web',
-    emptyOutDir: true,
-    assetsInlineLimit: 100000,
+    outDir: process.env.OUT || '../desk/web',
+    emptyOutDir: page === 'index',
+    copyPublicDir: page === 'index',
+    assetsInlineLimit: 0,
+    modulePreload: false,
     rollupOptions: {
+      input: `${page}.html`,
       output: {
-        entryFileNames: 'assets/index.js',
-        chunkFileNames: 'assets/chunk-[name].js',
-        assetFileNames: 'assets/[name][extname]',
+        entryFileNames: `assets/${page}.js`,
+        assetFileNames: `assets/${page}[extname]`,
         inlineDynamicImports: true,
       },
     },

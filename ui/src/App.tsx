@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { getState, our, search, subscribe } from './api';
+import { getState, localApp, our, subscribe } from './api';
+import { autoLock, forgetUrls, startSession, useSession } from './crypto/browser';
+import { isSealed, offerOf, search, setDriveState } from './drive';
 import {
   IconDisk, IconFolderPlus, IconLock, IconOutbox, IconPeople, IconPlus, IconSearch, IconSettings, IconShip,
   IconTrash, IconUpload, IconX,
@@ -10,6 +12,7 @@ import { formatBytes, isInside, joinPath, parentPath } from './util';
 import Browser from './components/Browser';
 import { ContextMenu, Modal, Spinner, ToastProvider, useToast } from './components/primitives';
 import SettingsDialog, { HostSetup } from './components/SettingsDialog';
+import { Locked, lockAfter, useSettle } from './components/Keys';
 import { SearchResults, SharedByMe, SharedWithMe, TrashView } from './components/SharedViews';
 import UploadPanel from './components/UploadPanel';
 
@@ -19,6 +22,17 @@ import UploadPanel from './components/UploadPanel';
 //   #/~nec/ship/a/b      a remote share       #/trash
 //   #/search/ship/query
 
+// Names on an encrypted disk don't go in the address bar, since browsers keep
+// (and sync) their history: those places get a number that only this tab knows.
+//   #/host/@3            #/~nec/share/@4
+
+const places: string[] = [];
+function place(path: string): string {
+  let i = places.indexOf(path);
+  if (i < 0) i = places.push(path) - 1;
+  return '@' + i;
+}
+
 function enc(path: string) {
   return path.split('/').filter(Boolean).map(encodeURIComponent).join('/');
 }
@@ -26,11 +40,11 @@ function enc(path: string) {
 function toHash(v: View): string {
   switch (v.kind) {
     case 'drive': {
-      const p = enc(v.loc.path);
+      const p = v.loc.path !== '/' && isSealed(v.loc) ? place(v.loc.path) : enc(v.loc.path);
       const head = v.loc.ship === our ? v.loc.vol : `${v.loc.ship}/${v.loc.vol}`;
       return `#/${head}${p ? '/' + p : ''}`;
     }
-    case 'search': return `#/search/${v.vol}/${encodeURIComponent(v.q)}`;
+    case 'search': return `#/search/${v.vol}/${isSealed({ ship: our, vol: v.vol, path: '/' }) ? place(v.q) : encodeURIComponent(v.q)}`;
     default: return `#/${v.kind}`;
   }
 }
@@ -42,11 +56,17 @@ function fromHash(h: string): View {
   if (segs[0] === 'shared') return { kind: 'shared' };
   if (segs[0] === 'sharing') return { kind: 'sharing' };
   if (segs[0] === 'trash') return { kind: 'trash' };
-  if (segs[0] === 'search') return { kind: 'search', vol: (segs[1] as Vol) || 'ship', q: segs.slice(2).join('/') };
+  const known = (s: string) => (/^@\d+$/.test(s) ? places[+s.slice(1)] : undefined);
+  if (segs[0] === 'search') return { kind: 'search', vol: (segs[1] as Vol) || 'ship', q: known(segs[2] || '') ?? segs.slice(2).join('/') };
   let ship = our;
   if (segs[0]?.startsWith('~')) ship = segs.shift()!;
-  const vol: Vol = segs[0] === 'host' ? 'host' : 'ship';
-  if (segs[0] === 'ship' || segs[0] === 'host') segs.shift();
+  const vol: Vol = segs[0] === 'host' || segs[0] === 'share' ? segs[0] : 'ship';
+  if (segs[0] === 'ship' || segs[0] === vol) segs.shift();
+  if (/^@\d+$/.test(segs[0] || '') && vol !== 'ship') {
+    // from another tab, or before a reload: start at the top
+    const p = known(segs[0]);
+    return vol === 'share' && !p ? { kind: 'shared' } : { kind: 'drive', loc: { ship, vol, path: p || '/' } };
+  }
   return { kind: 'drive', loc: { ship, vol, path: '/' + segs.join('/') } };
 }
 
@@ -76,6 +96,44 @@ function App() {
   const viewRef = useRef(view);
   viewRef.current = view;
   stateRef.current = state;
+  if (state) setDriveState(state);
+  const session = useSession();
+  useSettle(state, session);
+
+  const [shareName, setShareName] = useState('');
+  const offer = state && view.kind === 'drive' && view.loc.vol === 'share' ? offerOf(view.loc) : undefined;
+  useEffect(() => {
+    setShareName('');
+    if (offer && session?.status === 'open') session.nameOf(offer).then(setShareName, () => {});
+  }, [offer?.sid, session?.status]);
+
+  // our keys: loaded once, and again whenever the keyring changes
+  const ringFp = state?.keys.ring;
+  useEffect(() => {
+    if (!stateRef.current) return;
+    startSession(our, () => stateRef.current!)
+      .then((s) => {
+        s.shares = async () => { const st = await getState(); setState(st); return st.vshares; };
+        return s.load();
+      })
+      .catch((e) => toast(e.message, false));
+  }, [ringFp]);
+  useEffect(() => autoLock(lockAfter, () => uploader.active), []);
+  useEffect(() => {
+    if (session?.status !== 'locked') return;
+    forgetUrls();
+    const cut = uploader.forgetSealed();
+    if (cut) toast(`Locked. ${cut} unfinished upload${cut === 1 ? '' : 's'} stopped.`, false);
+    setRefresh((n) => n + 1);
+  }, [session?.status]);
+
+  // straight to the daemon, when this page is on the same network over http
+  useEffect(() => {
+    if (!session || !state) return;
+    const direct = localApp ? localApp.lan : location.protocol === 'http:';
+    if (!state.host.live || !state.host.port || !direct) { session.ship.lan = null; return; }
+    session.ship.tryLan({ base: localApp ? `${location.origin}/lan` : `http://${location.hostname}:${state.host.port}`, token: state.host.token });
+  }, [session, state?.host.live, state?.host.port, state?.host.token]);
 
   const go = useCallback((v: View) => {
     const h = toHash(v);
@@ -93,6 +151,9 @@ function App() {
   useEffect(() => {
     getState().then((st) => {
       setState(st);
+      if (localApp && st.version.split('.')[0] !== localApp.version.split('.')[0]) {
+        toast(`Your ship runs SovNAS ${st.version} and this app is ${localApp.version}; some things may not work until they match.`, false);
+      }
       // open on the preferred volume when nothing else was asked for
       const h = location.hash.replace(/^#\/?/, '');
       if (!h && st.settings.default === 'host' && st.host.live) {
@@ -120,9 +181,11 @@ function App() {
               : [u.job, ...st.jobs],
           });
         }
+        else if (u.type === 'seal') setState((st) => st && { ...st, vault: { ...st.vault, seal: u.seal } });
         else if (u.type === 'changed') {
           const v = viewRef.current;
-          if (v.kind === 'drive' && v.loc.ship === u.ship && v.loc.vol === u.vol && v.loc.path === u.path) {
+          // on an encrypted disk the ship only knows encrypted paths
+          if (v.kind === 'drive' && v.loc.ship === u.ship && v.loc.vol === u.vol && (v.loc.path === u.path || isSealed(v.loc))) {
             setRefresh((n) => n + 1);
           }
         }
@@ -132,12 +195,12 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (view.kind !== 'search') return;
+    if (view.kind !== 'search' || (isSealed({ ship: our, vol: view.vol, path: '/' }) && session?.status !== 'open')) return;
     setQuery(view.q);
     setSearching(true);
     setHits(null);
-    search(view.vol, view.q).then((r) => setHits(r.results || [])).finally(() => setSearching(false));
-  }, [view.kind === 'search' ? `${view.vol}/${view.q}` : '']);
+    search(view.vol === 'host' ? 'host' : 'ship', view.q).then((r) => { setHits(r.results || []); if (!r.ok) toast(r.msg || 'Search failed', false); }).finally(() => setSearching(false));
+  }, [view.kind === 'search' ? `${view.vol}/${view.q}` : '', session?.status]);
 
   const roots = useMemo(() => {
     try { return JSON.parse(localStorage.getItem(REMOTE_ROOTS) || '{}') as Record<string, string>; } catch { return {}; }
@@ -148,7 +211,7 @@ function App() {
   }
 
   const drive = view.kind === 'drive' ? view.loc : null;
-  const currentVol: Vol = drive && drive.ship === our ? drive.vol : 'ship';
+  const currentVol: Vol = drive && drive.ship === our ? drive.vol : view.kind === 'search' ? view.vol : 'ship';
 
   // where breadcrumbs start, and what they're called
   let root: Loc = { ship: our, vol: currentVol, path: '/' };
@@ -163,6 +226,12 @@ function App() {
     const rootPath = best ? (best.dir ? best.path : parentPath(best.path)) : known ? known.k.slice(`${drive.ship}/${drive.vol}`.length) || '/' : drive.path;
     root = { ship: drive.ship, vol: drive.vol, path: rootPath };
     rootLabel = `${drive.ship} · ${best?.dir === false ? 'Shared' : best?.name || known?.label || 'Shared'}`;
+  }
+
+  // an encrypted share: its top folder is as far up as one can go
+  if (drive?.vol === 'share') {
+    root = { ship: drive.ship, vol: 'share', path: '/' + drive.path.split('/')[1] };
+    rootLabel = `${drive.ship} · ${shareName || 'Shared'}`;
   }
 
   const openRemote = (r: Loc, label: string) => {
@@ -191,7 +260,8 @@ function App() {
   const hostPct = state.host.total ? Math.min(100, (100 * (state.host.total - state.host.free)) / state.host.total) : 0;
   const nav = (active: boolean) =>
     `flex w-full items-center gap-3 rounded-full py-2 pl-4 pr-3 text-sm ${active ? 'bg-brand/10 font-medium text-brand-dark dark:bg-brand/25 dark:text-red-100' : 'text-neutral-700 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-900'}`;
-  const newOffers = state.offers.length;
+  const newOffers = state.offers.length + state.voffers.length;
+  const locked = drive && isSealed(drive) && !state.vault.problem && session?.status !== 'open';
 
   return (
     <div className="flex h-screen flex-col bg-white text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100">
@@ -239,7 +309,7 @@ function App() {
           <button className={nav(drive?.ship === our && drive.vol === 'host')}
             onClick={() => state.host.live ? go({ kind: 'drive', loc: { ship: our, vol: 'host', path: '/' } }) : setHostHelp(true)}>
             <IconDisk /> <span className="flex-1 text-left">Host disk</span>
-            {state.vault?.on && <span title={state.vault.locked ? 'Encrypted, locked' : 'Encrypted'}><IconLock className={`w-3.5 h-3.5 ${state.vault.locked ? 'text-amber-600' : 'text-neutral-400'}`} /></span>}
+            {state.vault.on && <span title={session?.status === 'open' ? 'Encrypted; unlocked in this browser' : 'Encrypted; locked'}><IconLock className={`w-3.5 h-3.5 ${session?.status === 'open' ? 'text-emerald-600' : 'text-neutral-400'}`} /></span>}
             <span className={`h-2 w-2 rounded-full ${state.host.live ? 'bg-emerald-500' : 'bg-neutral-300 dark:bg-neutral-600'}`} title={state.host.live ? 'Connected' : 'Not connected'} />
           </button>
           <button className={nav(view.kind === 'shared' || (!!drive && drive.ship !== our))} onClick={() => go({ kind: 'shared' })}>
@@ -278,11 +348,13 @@ function App() {
               <h1 className="mb-3 text-lg font-medium">Connect your host disk</h1>
               <HostSetup state={state} />
             </div>
+          ) : locked || (view.kind === 'search' && view.vol === 'host' && state.vault.on && session?.status !== 'open') ? (
+            <Locked state={state} />
           ) : view.kind === 'drive' ? (
             <Browser key={`${view.loc.ship}/${view.loc.vol}`} loc={view.loc} root={root} rootLabel={rootLabel}
               state={state} refreshKey={refresh} onNavigate={(loc) => go({ kind: 'drive', loc })} />
           ) : view.kind === 'shared' ? (
-            <SharedWithMe state={state} onOpen={openRemote} />
+            <SharedWithMe state={state} onOpen={openRemote} onOpenSealed={(o) => go({ kind: 'drive', loc: { ship: o.host, vol: 'share', path: '/' + o.sid } })} />
           ) : view.kind === 'sharing' ? (
             <SharedByMe state={state} onOpen={(loc) => go({ kind: 'drive', loc })} />
           ) : view.kind === 'trash' ? (

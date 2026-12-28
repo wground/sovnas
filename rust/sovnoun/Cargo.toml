@@ -1,0 +1,6 @@
+[package]
+name = "sovnoun"
+description = "The bridge to a ship: nouns, jam, cue and %lick framing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true

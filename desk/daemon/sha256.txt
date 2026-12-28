@@ -1,0 +1,2 @@
+09e734e04c9f3bab74d9c4b7e1579c21b265c24878d593bb99f83e580940fbd7  sovnasd-linux-arm64.bin
+7c3e76db6fab8675a73611ee5a3d5ef525dfbbafdd7c4b145facd45a66e7dc4e  sovnasd-linux-x64.bin

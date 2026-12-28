@@ -12,3 +12,5 @@ dev/urbit
 dev/testfiles/
 dev/hostdisk/
 dev/old-desk/
+rust/target/
+ui/public/

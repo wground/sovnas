@@ -1,0 +1,13 @@
+[package]
+name = "sovwasm"
+description = "sovcrypt for browsers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+sovcrypt = { path = "../sovcrypt", features = ["wasm-simd"] }
+zeroize = "1.9.2"

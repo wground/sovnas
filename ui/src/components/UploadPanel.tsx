@@ -16,7 +16,8 @@ export default function UploadPanel({ jobs }: { jobs: Job[] }) {
   const shownJobs = jobs.filter((j) => !hidden.has(j.id));
   if (!ups.length && !shownJobs.length) return null;
 
-  const activeUps = ups.filter((u) => ['queued', 'uploading', 'compressing'].includes(u.status));
+  const live = (u: Upload) => ['queued', 'fetching', 'uploading', 'compressing'].includes(u.status);
+  const activeUps = ups.filter(live);
   const activeJobs = shownJobs.filter((j) => j.step !== 'done' && j.step !== 'fail');
   const failed = ups.filter((u) => u.status === 'error').length + shownJobs.filter((j) => j.step === 'fail').length;
   const parts: string[] = [];
@@ -77,6 +78,7 @@ export default function UploadPanel({ jobs }: { jobs: Job[] }) {
                   <div className="text-xs text-neutral-500">
                     {u.status === 'uploading' && `${formatBytes(u.sent)} of ${formatBytes(u.size)} · ${formatBytes(u.rate)}/s${u.rerouted ? ' · to Host disk' : ''}`}
                     {u.status === 'compressing' && 'Compressing…'}
+                    {u.status === 'fetching' && 'Reading…'}
                     {u.status === 'queued' && 'Waiting…'}
                     {u.status === 'done' && `${formatBytes(u.file.size)}${u.note ? ' · ' + u.note : ''}`}
                     {u.status === 'error' && <span className="text-red-600">{u.msg}</span>}
@@ -90,7 +92,7 @@ export default function UploadPanel({ jobs }: { jobs: Job[] }) {
                 </div>
                 {u.status === 'done' ? (
                   <IconCheck className="w-5 h-5 text-emerald-600" />
-                ) : ['queued', 'uploading', 'compressing'].includes(u.status) ? (
+                ) : live(u) ? (
                   <button onClick={() => uploader.cancel(u.key)} className="rounded-full p-1 text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800" aria-label={`Cancel ${u.name}`}>
                     <IconX className="w-4 h-4" />
                   </button>

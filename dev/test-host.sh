@@ -1,6 +1,7 @@
 #!/bin/bash
 # test-host.sh: the %host volume via sovnasd, locally and across ships
 cd "$(dirname "$0")"
+export PATH="$HOME/.cargo/bin:$PATH"
 Z="python3 api.py zod"; N="python3 api.py nec"; T=testfiles
 pass() { echo "PASS $*"; }; fail() { echo "FAIL $*"; }
 same() { [ "$(shasum -a 256 < "$1")" = "$(shasum -a 256 < "$2")" ]; }
@@ -18,14 +19,18 @@ $Z op '{"op":"mv","vol":"host","path":"/Media/random.bin","to":"/Media/renamed.b
 $Z search host renamed | grep -q renamed.bin && pass "search on host disk" || fail "search"
 $Z op '{"op":"rm","vol":"host","path":"/Media/renamed.bin"}' >/dev/null
 ls hostdisk/zod/.sovnas-trash/ | grep -q renamed.bin && pass "delete moves to host trash" || fail "host trash"
-echo "== direct LAN transfer (token-gated, bypasses the ship)"
+echo "== straight to the daemon on the local network (signed, bypasses the ship)"
 TOK=$($Z state | python3 -c "import json,sys; print(json.load(sys.stdin)['host']['token'])")
-code=$(curl -s -o /dev/null -w "%{http_code}" "http://localhost:8090/~zod/f?p=/Media/Quarterly%20Report.pdf")
-[ "$code" = "403" ] && pass "direct transfer without token refused" || fail "no-token got $code"
-curl -s -H "x-sovnas-token: $TOK" "http://localhost:8090/~zod/f?p=/Media/Quarterly%20Report.pdf" -o $T/d.pdf
-same $T/d.pdf "$T/Quarterly Report.pdf" && pass "direct download with token"
-curl -s -X PUT -H "x-sovnas-token: $TOK" --data-binary @$T/notes.txt "http://localhost:8090/~zod/f?p=/Media&name=direct.txt" >/dev/null
-same hostdisk/zod/Media/direct.txt $T/notes.txt && pass "direct upload with token"
+sign() { cargo run --quiet --manifest-path ../rust/Cargo.toml -p sovcrypt --example lan -- "$TOK" "$1" "/~zod/f" "$2"; }
+Q="p=%2FMedia%2FQuarterly%20Report.pdf"
+code() { curl -s -o /dev/null -w "%{http_code}" "$@"; }
+[ "$(code "http://localhost:8090/~zod/f?$Q")" = 403 ] && [ "$(code -H "x-sovnas-token: $TOK" "http://localhost:8090/~zod/f?$Q")" = 403 ] && pass "refused without a signature, even with the token itself" || fail "unsigned request"
+SQ=$(sign GET "$Q")
+curl -s "http://localhost:8090/~zod/f?$SQ" -o $T/d.pdf
+same $T/d.pdf "$T/Quarterly Report.pdf" && pass "signed download" || fail "signed download"
+[ "$(code "http://localhost:8090/~zod/f?${SQ/Quarterly/Quarterlx}")" = 403 ] && [ "$(code -X PUT --data x "http://localhost:8090/~zod/f?$SQ")" = 403 ] && pass "a signature is for one request only" || fail "signature reuse"
+curl -s -X PUT --data-binary @$T/notes.txt "http://localhost:8090/~zod/f?$(sign PUT 'p=%2FMedia&name=direct.txt')" >/dev/null
+same hostdisk/zod/Media/direct.txt $T/notes.txt && pass "signed upload" || fail "signed upload"
 echo "== share a host-disk folder with ~nec (no daemon there)"
 $Z op '{"op":"share","vol":"host","path":"/Media","with":"~nec","role":"editor","dir":true}' >/dev/null; sleep 1
 $N ls host /Media --on '~zod' | python3 -c "import json,sys; d=json.load(sys.stdin); print('nec sees', d.get('role'), [e['name'] for e in d.get('entries',[])])"

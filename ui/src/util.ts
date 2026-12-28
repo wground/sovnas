@@ -83,10 +83,10 @@ const INCOMPRESSIBLE = new Set([
   'docx', 'xlsx', 'pptx', 'odt', 'ods', 'odp', 'epub', 'jar', 'apk', 'dmg', 'iso', 'woff', 'woff2',
 ]);
 
-export function worthCompressing(f: File): boolean {
+export function worthCompressing(name: string, size: number): boolean {
   if (typeof (window as any).CompressionStream === 'undefined') return false;
-  if (f.size < 1024 || f.size > 256 * 1024 * 1024) return false;
-  return !INCOMPRESSIBLE.has(ext(f.name));
+  if (size < 1024 || size > 256 * 1024 * 1024) return false;
+  return !INCOMPRESSIBLE.has(ext(name));
 }
 
 export async function gzip(f: Blob): Promise<Blob> {
@@ -101,7 +101,8 @@ export function guessMime(name: string): string {
     webp: 'image/webp', svg: 'image/svg+xml', mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime',
     mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', m4a: 'audio/mp4', flac: 'audio/flac',
     txt: 'text/plain', md: 'text/markdown', csv: 'text/csv', json: 'application/json', html: 'text/html',
-    zip: 'application/zip',
+    zip: 'application/zip', m4v: 'video/mp4', mkv: 'video/x-matroska', opus: 'audio/opus', avif: 'image/avif',
+    heic: 'image/heic', bmp: 'image/bmp',
   };
   return m[x] || '';
 }
@@ -116,4 +117,18 @@ export function randomId(): string {
   const a = new Uint32Array(2);
   crypto.getRandomValues(a);
   return String((a[0] & 0xfffff) * 2 ** 32 + a[1]);
+}
+
+/** Put text on the clipboard. False if the browser won't let us: it may refuse,
+ *  and on plain http there is no clipboard API, only the old way. */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard) { await navigator.clipboard.writeText(text); return true; }
+  } catch { /* the old way, then */ }
+  const t = document.createElement('textarea');
+  t.value = text;
+  t.style.cssText = 'position:fixed;opacity:0';
+  document.body.appendChild(t);
+  t.select();
+  try { return document.execCommand('copy'); } catch { return false; } finally { t.remove(); }
 }

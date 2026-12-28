@@ -1,15 +1,23 @@
-# SovNAS encryption
+# SovNAS encryption: the specification
 
-This is the normative spec for SovNAS 2.0 and sovnasd 2.0. It replaces the 1.2 design, which was never published
-(see [Why 1.2 was dropped](#why-12-was-dropped)).
+This is the exact design of the encrypted host disk in SovNAS 2.0 and sovnasd 2.0: every key, format and check, in enough
+detail to write another implementation. If you want to know what encryption does for you and how to use it well, start with
+[security.md](security.md). To get files back, see [backup-and-recovery.md](backup-and-recovery.md).
 
 **The short version.** Files on an encrypted host disk are encrypted and decrypted in your browser (or the local app).
 The ship and the daemon store and relay them, but never hold a key that opens them, or see a name, a passphrase or a
 recovery key. My Drive (files inside the ship) stays as Urbit makes it: encrypted on the network, not in the pier.
 
-**Status.** Implemented and tested on fake ships: two implementations of the formats checked against each other, tampering
-and interruption at every step, and searches of both ships' piers for anything that shouldn't be there. It has **not** been
-reviewed by anyone independent. The building blocks are standard, but how they're put together here is our own.
+**Status.** Released in SovNAS 2.0 (December 2026).
+
+- *Tested on fake ships:* two implementations of the formats checked against each other, tampering, key replacement cut off
+  after each step in turn, sharing between two ships, and searches of both piers for anything that shouldn't be there.
+- *Tested on a real ship* (a planet on x86-64 Linux): turning it on, everyday use, locking, recovery without the ship, and a
+  search of its pier.
+- *Not yet tested on real ships:* encrypted sharing and encrypted public links. *Not tested at all:* Firefox, Safari, phones,
+  and the ARM daemon.
+- It has **not** been reviewed by anyone independent. The building blocks are standard, but how they're put together here is
+  our own.
 
 ## What protects what
 
@@ -45,6 +53,8 @@ With encryption on, for files on the host disk:
 - **Plaintext that was there before.** Encrypting existing files deletes the originals, but SSDs, snapshots and old
   backups may keep them. If a file was ever in My Drive or passed through the ship unencrypted, it can also be in the
   event log until you run `urbit roll` and `urbit chop`.
+- **Someone at your unlocked browser.** While SovNAS is unlocked, whoever controls that browser has what you have: a person
+  sitting at it, malware on the computer, or a browser extension that can read the page.
 - **Losing every key.** Without your passphrase, recovery key and devices, nobody can open the files. Reinstalling the
   ship doesn't help, by design.
 
@@ -130,7 +140,9 @@ FK_enc   = KDF("block enc", FK)      FK_mac   = KDF("block mac", FK)
 ## The keyring
 
 The keyring holds `AK`, sealed once for every way in. The ship keeps it in its state and writes the same bytes to
-`.sovnas-vault` in the storage folder, so a copy of the folder and one key is enough to recover everything.
+`.sovnas-vault` in the storage folder, so a copy of the folder and one key is enough to recover everything. If the two ever
+differ, the higher `epoch` wins and replaces the other. That's also why an older storage folder can't simply be put back
+after the keys were replaced: see [backup-and-recovery.md](backup-and-recovery.md#you-need-files-from-a-backup).
 
 ```
 head  = "SVNK" ‖ [2 0 0 0] ‖ id (16 random bytes) ‖ LE32(epoch)                          28 bytes
@@ -153,8 +165,12 @@ prev  = empty, or seal(K_prev(AK), "SVNK" ‖ id, old AK) while keys are being r
 - A reader opens a slot, checks that `pk` belongs to the `AK` it got, then checks the MAC. Because each slot carries a
   public key, a client can seal a **new** `AK` to the slots that stay without knowing their secrets. The MAC is what makes
   that safe: nobody without `AK` can put their own public key in a slot.
-- Argon2id uses 256 MiB, 3 passes and 1 lane by default. Readers accept 19 MiB to 1 GiB.
-- Slots of an unknown kind are kept and skipped.
+- Argon2id uses 256 MiB, 3 passes and 1 lane by default. Readers accept 19 MiB to 1 GiB, 1 to 16 passes and 1 to 8 lanes,
+  and refuse anything else, so an altered keyring can't make them hang or weaken the work.
+- Slots of an unknown kind are kept and skipped. A keyring is at most 256 KiB.
+- The browser keeps a device's secret in IndexedDB, encrypted with an AES-GCM key that the browser won't export. That stops a
+  copied database from being enough; it doesn't stop someone using that browser. It needs `crypto.subtle`, so browsers only
+  offer it on https and localhost.
 
 **The recovery key** is shown once, as `RK ‖ H(2, RK)` in uppercase base32 in groups of five. Case, spaces and dashes are
 ignored when reading it back.
@@ -210,7 +226,8 @@ stored  = C_i ‖ MAC(FK_mac, LE64(i) ‖ [last block ? 1 : 0] ‖ C_i)
 arrivals to where they belong the next time it's unlocked. Two things use this:
 
 - **the daemon**, encrypting files that were already there (or were added outside SovNAS). It does this on the disk itself;
-  the plaintext never goes through the ship. It forgets each key as soon as it's done;
+  the plaintext never goes through the ship. It forgets each key as soon as it's done, and deletes an original only once the
+  encrypted copy is certainly on the disk. The ship hears how far along it is, not which files;
 - **the trash.** Whatever is deleted goes to `.sovnas-trash/in-<random>/`, with where it came from as `origin`. Editors on
   other ships can delete things this way without being able to read your trash.
 
@@ -220,9 +237,12 @@ The ship checks who may do what, by encrypted path, and relays bytes. For every 
 
 - a write names the folder record it was based on. If that isn't the current one (someone replaced keys meanwhile), the
   ship refuses and the client reloads;
-- the ship remembers a 16-byte fingerprint of the header of every file and folder it saw written, and sends them along
+- the ship remembers a fingerprint, `H(16, header or record)`, of every file and folder it saw written, and sends them along
   with listings. A client that finds a different header warns that the file was **replaced or rolled back** outside SovNAS,
-  and warns when something is **missing**. `bind` catches swaps by itself.
+  and warns when something is **missing**. Swapped and altered files are caught without the ship's help, by `bind` and the
+  MACs. Noticing rollbacks and missing files relies on the ship telling the truth;
+- a path from outside must be made of encrypted names, and only the owner may touch the trash. Something on the disk that
+  isn't encrypted is reported to the client without its name, which the ship isn't meant to see.
 
 None of the ship's memory is needed to decrypt. A reinstalled ship picks up the keyring from the storage folder; the only
 loss is fingerprints, which it starts collecting again.
@@ -234,10 +254,10 @@ of the keyring live on in backups and in the event log, and the old secret still
 
 1. makes a new random `AK`, seals it to every slot that stays, and stores the old one encrypted under the new
    (`prev`). The new key opens old things, never the other way round;
-2. gives every folder a new random key, from the root down. Each folder's record holds its old key under its new one while
+2. seals the book and the trash to the new key;
+3. gives every folder a new random key, from the root down. Each folder's record holds its old key under its new one while
    its contents are renamed and rewrapped;
-3. seals the trash, the book and the grants for the people you share with again;
-4. drops `prev`.
+4. seals the folder keys again for the people you share with, and drops `prev`.
 
 File contents aren't touched, so this costs a few hundred bytes per file. An old key then opens nothing written since, and
 nothing that wasn't already copied. *Re-encrypt contents too* additionally gives every file a new `FK`.
@@ -245,7 +265,15 @@ nothing that wasn't already copied. *Re-encrypt contents too* additionally gives
 It can stop at any point: a `prev` in the keyring or in a folder record means it isn't finished there, and any unlocked
 client picks it up.
 
-Ending a share, or turning off a public link, replaces the keys of that folder and everything in it the same way.
+Ending a share, or turning off a public link, replaces the keys of that folder and everything in it the same way. For a
+single file, which is shared by its own `FK`, the contents are encrypted again under a new one.
+
+## Locking
+
+The keys live in the memory of one browser tab. Reloading, *Lock now*, or a time without activity (30 minutes unless you
+change it) wipes them, along with the decrypted files and names the page was holding. An upload in progress holds off the
+automatic lock until it's done; *Lock now* stops it. The keys themselves stay inside the WebAssembly module: the page's own
+code only holds numbers that refer to them, except for the key of a file being streamed, which goes to the service worker.
 
 ## Sharing
 
@@ -277,6 +305,8 @@ Azimuth directly.
 code = 12 groups of five digits, from H(60, "sovnas code v2" ‖ for both ships in alphabetical order: ~ship ‖ [0] ‖ pk)
 ```
 
+The interface shows the code in the Share dialog, so in 2.0 each side sees it only for people they share with themselves.
+
 **The book** is the client's own notes (pinned cards, keys of folders shared with you), kept in the ship as
 `"SVNB" ‖ [2 0 0 0] ‖ seal(K_book, "SVNB" ‖ id, pad(1024, json))`.
 
@@ -287,15 +317,41 @@ link can read the file, so treat it like the file.
 ## Transfers on the local network
 
 The browser can move encrypted blocks straight to and from the daemon, past the ship and its event log. Every request is
-signed: `MAC(KDF("lan", token), method ‖ "\n" ‖ path ‖ "\n" ‖ query ‖ "\n" ‖ expiry)`. The token comes with your session and
-is never sent to the daemon, so someone listening on the network gets ciphertext and a signature that expires. Only blocks
-go this way: making, naming, moving and deleting always go through the ship.
+signed: `MAC(KDF("lan", token), method ‖ "\n" ‖ path ‖ "\n" ‖ query ‖ "\n" ‖ expiry)`. The ship makes a new token each time
+the daemon connects, gives it to the daemon over their local socket, and to you with your session. The browser never sends
+the token to the daemon, only signatures made with it. Browsers sign for six hours; the daemon refuses anything more than a
+day ahead.
 
-## Why 1.2 was dropped
+Someone listening on the network gets ciphertext, and signatures that expire. A signature covers the request's address, not
+its body, so within that time they could repeat a request, or send other bytes for an upload that's still in progress. The
+MACs catch altered blocks when the file is read. Only blocks go this way: making, naming, moving and deleting always go
+through the ship.
 
-SovNAS 1.2 encrypted host-disk files in the ship. It was tested on fake ships and never published, because:
+On a host disk that **isn't** encrypted, the same signatures decide who gets in, but the files cross the network as they
+are.
 
-- the volume key was in the pier, and most people's pier and storage folder are on the same drive;
-- turning it on read every existing file through the ship, leaving all of them in the event log in plaintext;
-- replacing the recovery key kept the same volume key, so the old recovery key and an old copy of the vault file still
-  opened everything.
+## Why it's built this way
+
+**Why the ship doesn't encrypt.** The obvious design is for the ship to hold a key and encrypt files as they pass. We built
+that first and threw it away before releasing it:
+
+- the key would be in the pier, and most people's pier and storage folder are on the same drive, so whoever takes the drive
+  has both;
+- everything the ship receives is written to its event log, so every file would pass through the log in plaintext, and so
+  would every *existing* file at the moment encryption was turned on.
+
+**Why a new passphrase replaces everything.** It would be cheaper to lock the same volume key with the new passphrase. But
+old copies of the keyring survive in backups and event logs, and the old passphrase would go on opening the same key through
+them. That would make changing a leaked passphrase look like a fix without being one.
+
+**Why folders have keys of their own.** One key for the whole disk would make sharing a folder impossible without either
+giving away everything or having the ship re-encrypt. With a key per folder, sharing is handing over one key, and ending a
+share is changing the keys below that point.
+
+**Why the trash is sealed to a public key.** Someone you let edit a folder can delete from it, and what they delete has to
+land somewhere you can restore it from. Sealing it to your public key lets them put things in your trash without being able
+to look inside.
+
+**Why names are deterministic.** The same name in the same folder always encrypts to the same text. That's what lets the
+ship and the daemon refuse duplicates and find a file by its path without understanding it. Two folders have different keys,
+so nobody can tell that a name occurs in both.

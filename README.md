@@ -8,6 +8,8 @@
 
 That's the whole setup. Open the **SovNAS** tile in Landscape, or go to `/apps/sovnas` on your ship.
 
+**More documentation:** [where your files are](docs/storage.md) · [sharing](docs/sharing.md) · [security and privacy](docs/security.md) · [backups and recovery](docs/backup-and-recovery.md) · [the host-disk daemon](docs/daemon.md) · [how it all works](docs/architecture.md)
+
 ## What it does
 
 - **My Drive (in-ship storage).** Files live inside your ship, so this works on any ship (hosted, NativePlanet, laptop) with no setup. Compressible files are gzipped in your browser before upload and served back transparently. Identical files are stored once.
@@ -33,7 +35,7 @@ Every file has a network address, `~ship/volume/path`, and the `%sovnas` agent o
 
 Access is checked on the host ship for every request, against the authenticated identity ames provides: viewers can only read inside what's shared with them, editors can change things inside it but can't delete or move the shared item itself, and anything deleted goes to the owner's trash.
 
-Pieces:
+[docs/architecture.md](docs/architecture.md) explains this in more depth. Pieces:
 
 | Path | What |
 |---|---|
@@ -69,12 +71,14 @@ chmod +x sovnasd && sudo ./sovnasd --install
 
 `--install` copies it to `/usr/local/bin` and sets up a systemd service that can write only to its storage folders. Run it without `--install` to try it in the foreground first. `--help` lists the options.
 
-It's one static program of about 1 MB with no dependencies, and uses about 10 MB of memory. It needs no configuration:
+It's one static program of about 1 MB with no dependencies. It uses about 1 MB of memory when idle and about 11 MB while moving large files. It needs no configuration:
 
 - It finds ships by looking for the `%sovnas` socket: under NativePlanet's docker volumes, and in the current and home directories. One daemon serves every ship on the machine, and it notices ships that start later.
-- Each ship tells the daemon who it is, so files go to `~/sovnas/<ship>` by default. Pass `--root '/data/sovnas/{ship}'` to choose elsewhere.
+- Each ship tells the daemon who it is, so files go to `~/sovnas/<ship>` by default. That's the home of the user it runs as, which for the installed service is root: `/root/sovnas/<ship>`. Pass `--root '/data/sovnas/{ship}'` to choose elsewhere.
 - Deleting on the host disk moves things into a `.sovnas-trash` folder inside the storage folder.
 - On a LAN, when you use SovNAS over plain http, big transfers go straight between your browser and the daemon (port 8090). Each request is signed with a key only your logged-in session has. `--no-http` turns this off.
+
+[docs/daemon.md](docs/daemon.md) has every option, how the daemon is locked down, and what to check when it doesn't connect.
 
 **Upgrading from the Python daemon (`sovnasd.py`, 1.x)?** Just install the new one as above. It replaces the old service and keeps its settings and storage folders. The old one keeps working with SovNAS 2.0 until then, but without encryption or direct LAN transfers. Upgrading from 0.x also works: it reuses the storage folders from `/opt/sovnas/*.json`. Stop the old daemon first (`sudo systemctl disable --now sovnas-daemon`).
 
@@ -97,7 +101,7 @@ Turn it on in Settings → Host disk. You choose a passphrase and get a recovery
 - **It hides less than you may think.** Your ship and disk still show how many files you have, roughly how big they are, when they changed, and who you share with.
 - **Nobody independent has reviewed it yet.** The algorithms are standard and come from widely used libraries (not all of them audited), and two implementations are tested against each other. That isn't the same as a review.
 
-The full design, formats and threat model are in [docs/encryption.md](docs/encryption.md).
+[docs/security.md](docs/security.md) explains all this in plain words, with advice on using it well. The exact design and formats are in [docs/encryption.md](docs/encryption.md).
 
 ### The local app
 
@@ -119,7 +123,7 @@ sovnas recover <storage folder> <new folder>
 
 On a server without a C compiler or a screen, a smaller build does only this: `cargo install --locked --path rust/sovnas --no-default-features`.
 
-To back up an encrypted host disk, copy the folder with whatever you like. It's all ciphertext.
+To back up an encrypted host disk, copy the folder with whatever you like. It's all ciphertext. Read [docs/backup-and-recovery.md](docs/backup-and-recovery.md) before you put a backup back in place.
 
 ## Building it yourself
 
@@ -150,12 +154,12 @@ dev/build-release.sh && git status --short desk/
 
 Afterwards, `|commit %sovnas` on ~topdys is all it takes to ship an update: every ship that installed from ~topdys picks it up automatically. `desk.ship` names the publisher (`~topdys`); change it if you publish from another ship, since the UI tells people what to `|install`.
 
-Upgrading a ship that ran SovNAS 0.x or 1.x: commit the new desk over the old one. Files, shares, links, trash and settings are carried over.
+Upgrading a ship that ran SovNAS 0.x or 1.x: commit the new desk over the old one. From 1.x, files, shares, links, trash and settings are carried over; from 0.x, host-disk files and shares.
 
 ## Good to know
 
 - **Ship memory.** In-ship files live in your ship's loom (2 GB by default, shared with everything else your ship does). SovNAS keeps them under a quota you set in Settings (default 256 MB, 64 MB per file). For more, start your ship with `--loom 32` (4 GB), `33` or `34`, or use the host disk.
-- **Event log.** Everything your ship receives (uploads, files fetched from other ships) is recorded in its event log. After moving lots of data, stop the ship and run `urbit roll <pier>` then `urbit chop <pier>` to reclaim disk space. Host-disk files sent over direct LAN transfers skip this entirely. What was in the log before you turned encryption on stays there until you do this.
+- **Event log.** Everything your ship receives is recorded in its event log: uploads, files fetched from other ships, and files read from the host disk through the ship, each time ([details](docs/storage.md#the-event-log)). After moving lots of data, stop the ship and run `urbit roll <pier>` then `urbit chop <pier>` to reclaim disk space. Host-disk files sent over direct LAN transfers skip this entirely. What was in the log before you turned encryption on stays there until you do this.
 - **Speed between ships** depends on Urbit's networking and the link between the machines. Between two local test ships, SovNAS moved files at about 22 MB/s over directed messaging ("mesa") and 0.65 MB/s over the older ames protocol. Ships are being migrated to directed messaging network-wide; until a pair of ships has migrated, transfers between them use the older protocol.
 - Requires `[%zuse 408]` (Vere 4.4+). Tested on Vere 4.6.
 
@@ -179,7 +183,7 @@ python3 pier-hunt.py secrets.json ships/zod ships/bud   # then, ships stopped: d
 python3 test-app.py ../rust/target/release/sovnas       # the local app against a hostile ship
 ```
 
-For the UI, `cd ui && npm run dev` proxies the API to `localhost:8081` (run `npm run build` once first, for the WebAssembly module). `ui/scripts/browser-test.mjs` checks the built interface in headless Chrome: streaming, plain http, and the local app.
+For the UI, `cd ui && npm run dev` proxies the API to `localhost:8081` (run `npm run build` once first, for the WebAssembly module). `ui/scripts/browser-test.mjs` checks the built interface in headless Chrome: setting up encryption, streaming, plain http, and the local app.
 
 ## License
 

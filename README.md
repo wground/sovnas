@@ -71,7 +71,7 @@ chmod +x sovnasd && sudo ./sovnasd --install
 
 `--install` copies it to `/usr/local/bin` and sets up a systemd service that can write only to its storage folders. Run it without `--install` to try it in the foreground first. `--help` lists the options.
 
-It's one static program of about 1 MB with no dependencies. It uses about 1 MB of memory when idle and about 11 MB while moving large files. It needs no configuration:
+It's one static program of about 1 MB with no dependencies. It uses about 1 MB of memory when idle and 11 to 30 MB while moving files, however large they are ([measurements](docs/performance.md)). It needs no configuration:
 
 - It finds ships by looking for the `%sovnas` socket: under NativePlanet's docker volumes, and in the current and home directories. One daemon serves every ship on the machine, and it notices ships that start later.
 - Each ship tells the daemon who it is, so files go to `~/sovnas/<ship>` by default. That's the home of the user it runs as, which for the installed service is root: `/root/sovnas/<ship>`. Pass `--root '/data/sovnas/{ship}'` to choose elsewhere.
@@ -178,6 +178,7 @@ python3 api.py zod ls ship /                         # talk to the HTTP API
 ./test-ship.sh; ./test-cross.sh; ./test-host.sh; ./test-misc.sh; ./test-xfer.sh   # end-to-end suites
 ./test-crypto.sh                  # Rust tests, and the formats against a second implementation
 ./test-linux.sh me@my-nas         # the Rust tests on a real Linux machine, over ssh (installs nothing)
+./bench-daemon.py --help          # compare daemons: CPU, memory and speed (docs/performance.md)
 ./test-vault.sh bud               # the encrypted host disk and sharing (wipes %sovnas on both ships)
 python3 pier-hunt.py secrets.json ships/zod ships/bud   # then, ships stopped: did anything secret get in?
 python3 test-app.py ../rust/target/release/sovnas       # the local app against a hostile ship

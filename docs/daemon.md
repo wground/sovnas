@@ -13,7 +13,7 @@ files that were lying there in the clear. It can't read anything that's encrypte
 second ago.
 
 It's one program with nothing to install alongside it. On a NativePlanet box with three ships it uses about 1 MB of
-memory when idle, and in our tests about 11 MB while moving large files.
+memory when idle. Moving files took 11 to 30 MB in [our tests](performance.md), however large the files were.
 
 ## Finding your ships
 

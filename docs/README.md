@@ -18,6 +18,7 @@ what that means for your files.
 | Document | For |
 |---|---|
 | [architecture.md](architecture.md) | How the browser, the ship and the daemon fit together, and why. Includes a short glossary of Urbit words |
+| [performance.md](performance.md) | What transfers cost in CPU time, memory and event log, and how 2.0's daemon compares with 1.x's |
 | [encryption.md](encryption.md) | The exact encryption design: keys, formats and checks. A specification, not an introduction |
 
 ## Found a mistake?
